@@ -192,7 +192,7 @@ stats = chunkhound_core.run_pipeline(
 ### 5.1 Public Surface — What Python Calls
 
 ```python
-import chunkhound_core  # .pyd / .so compiled by maturin
+import chunkhound_native  # .pyd / .so compiled by maturin (module name from PR #303)
 
 # Main entry point — blocks until pipeline completes; GIL released immediately on entry.
 stats: dict = chunkhound_core.run_pipeline(
@@ -746,7 +746,7 @@ edition = "2021"
 
 [lib]
 name = "chunkhound_core"
-crate-type = ["cdylib"]
+crate-type = ["cdylib", "rlib"]   # rlib required for `cargo test` — cdylib alone cannot produce a test binary
 
 [dependencies]
 pyo3        = { version = "0.21", features = ["extension-module", "abi3-py310"] }
@@ -1146,16 +1146,119 @@ pub struct LanceDbBackend {
 
 ### 22.11 Testing
 
+#### Frameworks
+
+No external Rust test framework is needed — built-in `#[test]` and `#[cfg(test)]` cover everything. Two dev-only crates are added (not shipped in the wheel):
+
+| Crate | Purpose |
+|-------|---------|
+| `tempfile = "3"` | Temp directories for compaction intent-file tests (real file renames) |
+| `rstest = "0.21"` *(optional)* | Parameterised tests, e.g. multiple `(vector_count, expect_drop)` inputs |
+
+Python boundary tests use the existing `pytest` setup — no new Python framework.
+
+#### What PR #303 Already Provides
+
+PR #303 (*feat/rust-native-scanner*) lands before DB Writer work starts and gives:
+
+- `Cargo.toml` + `Cargo.lock` committed at repo root
+- `dtolnay/rust-toolchain@stable` in the `tests` CI job
+- `actions/cache@v4` for Cargo artifacts (keyed on `Cargo.lock`)
+- `maturin develop` running before `pytest` — so `import chunkhound_native` works in tests
+- `Makefile` targets: `make dev` runs `maturin develop` + smoke tests
+
+**Still needed on top of PR #303:**
+
+1. Add `"rlib"` to `crate-type` — already fixed above; `cargo test` cannot link a `cdylib`
+2. Add `duckdb = { version = "1", features = ["bundled"] }`, `thiserror`, `tempfile` to `Cargo.toml`
+3. Add a new `rust-tests` CI job that runs `cargo clippy` + `cargo test`
+
+#### Cargo.toml Changes (on top of PR #303)
+
+```toml
+[lib]
+name       = "chunkhound_native"
+crate-type = ["cdylib", "rlib"]    # was ["cdylib"] — rlib needed for cargo test
+
+[dependencies]
+# existing:
+pyo3   = { version = "0.22", features = ["extension-module", "abi3-py310"] }
+ignore = "0.4"
+# new:
+duckdb    = { version = "1", features = ["bundled"] }
+thiserror = "2"
+
+[dev-dependencies]
+tempfile = "3"
+rstest   = "0.21"   # optional
+```
+
+> **Note:** `duckdb` with `features = ["bundled"]` compiles DuckDB from C source (~2–3 min cold, ~20 s cached via `actions/cache@v4`). No additional caching config required — PR #303 already caches `target/`.
+
+#### CI Changes (on top of PR #303)
+
+```yaml
+# New job — runs in parallel with existing `tests` job
+rust-tests:
+  runs-on: ubuntu-latest
+  timeout-minutes: 20
+  steps:
+    - uses: actions/checkout@v6
+    - uses: dtolnay/rust-toolchain@stable
+      with:
+        components: clippy
+    - uses: actions/cache@v4
+      with:
+        path: |
+          ~/.cargo/registry
+          ~/.cargo/git
+          target/
+        key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+    - name: Cargo clippy (zero warnings)
+      run: cargo clippy --all-targets -- -D warnings
+    - name: Cargo test
+      run: cargo test   # ~3 min cold; ~20 s cached
+```
+
+The existing `tests` job already has Rust toolchain + `maturin develop` from PR #303. One extra step added after `maturin develop`:
+
+```yaml
+- name: Verify Rust extension exports RustDbWriter
+  run: uv run python -c "from chunkhound_native import RustDbWriter"
+```
+
+| CI job | Runs on | Time |
+|--------|---------|------|
+| `rust-tests` *(new)* | ubuntu-latest | Cold ~3 min · Cached ~30 s |
+| `tests` *(PR #303 already modified)* | ubuntu, macos, windows | +20 s vs today (cached) |
+
+#### Test Locations
+
+| Location | Covers | Run command |
+|----------|---------|-------------|
+| `db/tests.rs` — contract macro | All 9 `DbBackend` methods per backend | `cargo test db::` |
+| `db/duckdb_tests.rs` — DuckDB-specific | HNSW lifecycle (Inv 13, 14), compaction, intent-file crash recovery (Inv 17) | `cargo test duckdb::` |
+| `writer.rs` | `DbWriterBatch::should_flush`, `needs_hnsw_drop_recreate`, `clear()` | `cargo test writer::` |
+| `tests/test_rust_db_writer.py` — PyO3 boundary | `RustDbWriter` API, error propagation, Rust-writes-Python-reads smoke | `uv run pytest tests/test_rust_db_writer.py -v` |
+
+> **Most important test:** `test_smoke_index_and_query` — writes via `RustDbWriter`, reads via Python `DuckDBProvider`. Catches schema drift between the Rust write path and Python read path.
+
+#### Local Dev Workflow
+
 ```bash
-# Rust-only iteration
-cargo test db::duckdb_hnsw           # DuckDB contract + HNSW tests
-cargo test writer::                  # batch accumulator tests
+# First-time setup
+uv sync --locked
+make dev                             # maturin develop + smoke (Makefile from PR #303)
+
+# Rust-only iteration (fast)
+cargo test db::duckdb_hnsw
+cargo test writer::
 cargo clippy -- -D warnings
 
 # Python boundary tests
 uv run pytest tests/test_rust_db_writer.py -v
 
-# Full smoke before every commit that touches the Rust DB layer
+# Full smoke before every commit touching the Rust DB layer
 cargo test
 uv run pytest tests/test_smoke.py tests/test_rust_db_writer.py -v -n auto
 
