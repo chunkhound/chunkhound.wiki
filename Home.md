@@ -5,6 +5,7 @@ Welcome to the ChunkHound wiki — design documents, architecture specs, and dev
 ## Design Documents
 
 - [Unified Rust + PyO3 Indexing Pipeline Design (2026-05-13)](Unified-Rust-PyO3-Indexing-Pipeline-Design)
+- [MCP Http Transport - Design Document](MCP-HTTP-Transport--Design-Document)
 
 ## Quick Links
 
