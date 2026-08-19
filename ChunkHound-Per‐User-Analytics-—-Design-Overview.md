@@ -137,6 +137,61 @@ To adopt this in your own org: point `s3_endpoint_url` / `s3_bucket` at storage 
 - No per-user or per-repository upload credential scoping — one shared, write-only credential for all clients in this phase.
 - No cross-machine correlation in `hashed` mode — a deliberate trade-off, not a gap to be fixed later.
 
+## Authorization & Trust Model
+
+### Current trust boundary (Phase 1)
+
+Write access to the analytics bucket is gated by exactly two things, both already implied by the transport decision in this document, made explicit here per review feedback:
+
+1. **Network-layer trust.** The MinIO endpoint is reachable only from inside the corporate network — either because a client is on VPN/private network, or, where that isn't available, because the client's source IP is on an allowlist enforced in front of MinIO (load balancer / firewall rule). No authorization decision is made by ChunkHound or MinIO based on which developer, machine, or repository is making the request — only whether this network path is allowed to reach the endpoint at all.
+2. **A single shared write-only credential.** Every ChunkHound install is configured with the same `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY` pair, granted `PutObject` on the `analytics/*` prefix and nothing else — no `GetObject`, `ListBucket`, or `DeleteObject`. Distributed as plaintext environment variables; never persisted in `.chunkhound.json`.
+
+Critically, the `<repository>` and `<user>` segments of the object key (`analytics/<repository>/<user>/<YYYY>/<MM>/<DD>/<iso8601-timestamp>_<uuid4>.jsonl`) are **client-asserted, not authenticated** — nothing in the credential or the bucket policy ties a given caller to a specific `<repository>`/`<user>` value. The key scheme is a convenient partitioning for downstream consumers, not an access-control boundary.
+
+### What this credential can and cannot do
+
+| Capability | Granted? |
+|---|---|
+| Write a new object under any `analytics/<repository>/<user>/...` prefix | Yes — for every repository and every user, not just the caller's own |
+| Overwrite an existing analytics object | No in practice — the `uuid4` suffix makes key collisions effectively impossible |
+| Read any analytics object (exfiltrate another user's/repo's usage data) | No — credential is write-only |
+| List bucket contents / enumerate other users' uploads | No — no `ListBucket` grant |
+| Delete any analytics object | No — no `DeleteObject` grant |
+
+### Blast radius of a single compromised credential
+
+Because the credential is shared across every client and not scoped per repository or per user, **compromise of one copy is equivalent to compromising all of them**. If the credential leaks (a captured env var from a compromised laptop, a misconfigured CI log, a shared build image) or the endpoint is reached from an allowlisted IP without a legitimate developer's machine (a compromised jump host, shared NAT egress, another tenant on the same allowlisted range), an attacker can:
+
+- **Inject fabricated analytics events attributed to any user or repository** — since `<repository>`/`<user>` are self-reported key-path segments, downstream tooling will attribute forged events to whoever the attacker names.
+- **Perform volumetric abuse** — flood the bucket with objects under arbitrary prefixes, driving up storage cost and stressing whatever pipeline consumes these objects.
+
+The attacker **cannot** read, enumerate, or delete any analytics data — the write-only grant meaningfully limits the damage to injection and volumetric abuse, not exfiltration or destruction. That said, the blast radius for the write-side risk is the **entire org's analytics bucket across all repositories and all users**, not just the compromised client's own data, because there is no per-caller scoping today.
+
+### Why this is an accepted Phase 1 tradeoff
+
+This matches the design's existing non-goal: *"No per-user or per-repository S3 credential scoping in Phase 1 — one shared write-only credential for all clients."* That decision is reaffirmed here, not revisited — standing up per-user credential issuance is nontrivial net-new infrastructure (see Phase 2 direction below), and Phase 1's threat model accepts network-layer trust plus a write-only, un-scoped credential as sufficient given the write-only limitation and the low sensitivity of analytics data. This section exists to make that assumption explicit and reviewable, not to change the Phase 1 plan.
+
+## Phase 2 direction: per-user scoped credentials
+
+*(Proposal only — not committed work.)*
+
+The reviewer's core point — that today's model reduces to "inside the network perimeter (or on an allowlisted IP) plus the one shared secret grants full write access to everything" — can be made redundant by issuing each client credentials that are both **scoped** to its own `analytics/<repository>/<user>/` prefix and **short-lived**, with issuance traced centrally — analogous to how per-developer provider tokens let an org trace usage back to an individual. Evaluated below against **self-hosted MinIO** specifically, since some AWS-only mechanisms don't apply here.
+
+| Option | Durable secret on client? | New infra required | Blast radius of one leak | Revocation |
+|---|---|---|---|---|
+| **A — MinIO STS / AssumeRole** | No (short-lived derived creds) | OIDC IdP or LDAP integration + policy templating (heaviest) | Single prefix, TTL-bounded | Automatic on TTL expiry |
+| **B — Presigned URL broker** | **No — client never holds any S3 credential** | Small internal issuance service + lightweight per-developer/install auth (moderate) | Single object, minutes-bounded | Automatic on URL expiry; broker can also deny at issuance time |
+| **C — Per-developer static IAM users** | Yes, but prefix-scoped | IAM provisioning/rotation automation (moderate) | Single prefix, unbounded until manually rotated | Manual/scripted, no automatic expiry |
+
+**Option A** — MinIO's STS-compatible API (`AssumeRole`, `AssumeRoleWithWebIdentity`, `AssumeRoleWithLDAPIdentity`) returns temporary, policy-scoped credentials, but every flow still requires an existing trusted identity source first — an OIDC provider or LDAP directory MinIO trusts — neither of which exists today. Heaviest prerequisite of the three.
+
+**Option B** — a small internal, stateless issuance endpoint authenticates the calling client (a lightweight per-developer/install token), generates a presigned PUT URL scoped to exactly one object key with a short expiry (minutes — enough for one buffer flush), and returns it over HTTPS. The client performs a single HTTP PUT — no AWS SDK, no S3 credential of any kind on the client. The broker holds the one credential needed to generate presigned URLs, and every issuance is a natural, centralized audit log entry (developer/install identity, repository, generated key, timestamp) — the same traceability pattern the reviewer described, moved to the issuance point rather than relying on S3/MinIO's own request logs (which today can't distinguish callers at all).
+
+**Option C** — provision one MinIO user per developer with a prefix-scoped policy (`mc admin user`/`mc admin policy`). Simplest conceptually, no new service required — but reintroduces a durable secret per developer with the same leak surface as today (just narrower blast radius), doesn't reduce reliance on network-layer trust for the upload itself, and needs new IAM rotation/revocation automation wired into onboarding/offboarding that doesn't exist today.
+
+**Recommendation:** Option B (presigned URL issuance broker) as the Phase 2 candidate. It's the only option where the client never holds any durable or short-lived S3/MinIO credential at all, most directly eliminating the reviewer's concern — write authorization no longer depends on network location or possession of a long-lived secret, but on a per-request issuance decision a ChunkHound-controlled service makes and can trivially audit. It avoids standing up an OIDC/LDAP identity provider (Option A's prerequisite — a significant, separately-scoped project) and avoids reintroducing durable per-developer secrets (Option C). Its cost is building one small internal service that does not exist in ChunkHound today. **This is explicitly out of scope for this revision** — this section documents the direction and rationale, not an implementation commitment.
+
+
 ## Feedback
 
 If your org wants a different privacy default, a different identity scheme, or a different transport than direct-to-object-storage, that's exactly the kind of adoption change this page is meant to surface — please open a discussion/issue so it can be considered before implementation is finalized.
