@@ -13,3 +13,4 @@ Welcome to the ChunkHound wiki — design documents, architecture specs, and dev
 - [Repository](https://github.com/chunkhound/chunkhound)
 - [Issues](https://github.com/chunkhound/chunkhound/issues)
 - [Pull Requests](https://github.com/chunkhound/chunkhound/pulls)
+- [PI config]()
