@@ -7,6 +7,7 @@ Welcome to the ChunkHound wiki — design documents, architecture specs, and dev
 - [Unified Rust + PyO3 Indexing Pipeline Design (2026-05-13)](Unified-Rust-PyO3-Indexing-Pipeline-Design)
 - [MCP Http Transport - Design Document](https://github.com/chunkhound/chunkhound/wiki/MCP-HTTP-Transport-%E2%80%94-Design-Document)
 - [User Analytic- Design Document](https://github.com/chunkhound/chunkhound/wiki/ChunkHound-Per%E2%80%90User-Analytics-%E2%80%94-Design-Overview)
+- [Rust Ignore-Matcher Migration — Design (ALGINF-5737)](Rust-Ignore-Matcher-Migration-Design)
 - [PI config](https://github.com/chunkhound/chunkhound/wiki/Pi-Model-Groups-sync-from-MinIO)
 
 ## Quick Links
