@@ -8,6 +8,7 @@ Welcome to the ChunkHound wiki — design documents, architecture specs, and dev
 - [MCP Http Transport - Design Document](https://github.com/chunkhound/chunkhound/wiki/MCP-HTTP-Transport-%E2%80%94-Design-Document)
 - [User Analytic- Design Document](https://github.com/chunkhound/chunkhound/wiki/ChunkHound-Per%E2%80%90User-Analytics-%E2%80%94-Design-Overview)
 - [Rust Ignore-Matcher Migration — Design (ALGINF-5737)](Rust-Ignore-Matcher-Migration-Design)
+- [Native cAST Chunking — Design (Phase 1)](Native-cAST-Chunking-Design)
 - [PI config](https://github.com/chunkhound/chunkhound/wiki/Pi-Model-Groups-sync-from-MinIO)
 
 ## Quick Links
