@@ -18,7 +18,7 @@ push to protected main
            -> PyPI: chunkhound-native first, then chunkhound
 
 manual alpha/beta/RC tag push -> release-rc.yml wrapper -> release-packages.yml
-published GitHub Release     -> release.yml wrapper    -> release-packages.yml
+published GitHub Release     -> existing release.yml (unchanged independent path)
 ```
 
 Responsibilities stay separate:
@@ -28,11 +28,11 @@ Responsibilities stay separate:
 | `ci.yml` | Validates code and coordinates alpha deployment after successful main pushes. Documentation is an independent downstream path. |
 | `ci.yml / prepare-alpha` | Creates or reuses an annotated alpha tag for the tested SHA with `GITHUB_TOKEN`, and exposes tag/SHA outputs. |
 | `ci.yml / release-alpha` | Directly calls the reusable release workflow using those outputs. |
-| `release-packages.yml` (new) | Single shared `workflow_call` implementation for distribution builds, install/metadata validation, native-first publication, and failure alerts. |
+| `release-packages.yml` (new) | Reusable prerelease-only `workflow_call` implementation for builds, validation, native-first publication, and alerts. Used by CI and the RC wrapper, not stable releases. |
 | `release-rc.yml` | Thin wrapper for manually pushed alpha/beta/RC tags; validates/resolves the tag and calls the shared workflow. |
-| `release.yml` | Thin wrapper for published GitHub Releases; resolves the release tag and calls the shared workflow. |
+| `release.yml` | Official stable-release workflow, left completely unchanged with its existing jobs and dependencies. |
 
-There is **no separate alpha workflow, `workflow_run` handoff, or GitHub App**. The automatically pushed tag does not need to trigger a workflow: CI invokes publication directly. Existing stable/RC release jobs are extracted into one reusable implementation instead of duplicated.
+There is **no separate alpha workflow, `workflow_run` handoff, or GitHub App**. The automatically pushed tag does not need to trigger a workflow: CI invokes publication directly. Only the prerelease path is refactored. The stable release implementation remains independent; some duplication is intentional to isolate risk.
 
 ## Alpha version allocation
 
@@ -91,7 +91,7 @@ on:
 
 Validate the tag format and verify that the tag resolves to `source_sha`. Every build checks out that tag with full history, preserving Hatch VCS version derivation.
 
-**Reusable workflows inherit the caller's event context.** For a main CI call, `github.ref_name` is still the branch—not the new alpha tag. Refactor the native-wheel action to take an explicit `release_tag` input instead of reading `GITHUB_REF_NAME`. Likewise, pass the tag explicitly to native-version validation and failure alerts. Event wrappers resolve their tag/SHA before calling the shared workflow.
+**Reusable workflows inherit the caller's event context.** For a main CI call, `github.ref_name` is still the branch—not the new alpha tag. Add a prerelease-specific native-wheel adapter/action that takes `release_tag` rather than reading `GITHUB_REF_NAME`. Pass the tag explicitly to prerelease version checks and alerts. Do not modify actions or scripts consumed by the stable workflow. The prerelease wrapper resolves tag/SHA before calling the reusable workflow.
 
 ## Credentials and permissions: no GitHub App
 
@@ -99,11 +99,25 @@ Validate the tag format and verify that the tag resolves to `source_sha`. Every 
 - Tag rules must allow the Actions identity to create alpha tags. `contents: write` alone cannot bypass restrictive rulesets.
 - No GitHub App, private key, installation token, or personal access token is required.
 - Release callers grant `contents: read`, `id-token: write`, and `issues: write`. Called jobs narrow permissions where possible; reusable workflows cannot elevate permissions granted by the caller.
-- PyPI publication uses GitHub environments and OIDC. Verify trusted-publisher entries for the calling workflows (`ci.yml`, `release-rc.yml`, and `release.yml`) and their publishing environments. Do not assume trust in the old RC workflow or the reusable filename alone covers CI-initiated publication.
+- PyPI prerelease publication uses dedicated GitHub environments and additive OIDC trusted-publisher entries for `ci.yml` and `release-rc.yml`. Preserve stable trusted-publisher entries and existing environments. Do not assume the reusable filename alone establishes caller trust.
+
+## Hard constraint: official release stays unchanged
+
+Do not modify `release.yml` or any of its dependencies:
+
+- published-GitHub-Release trigger, jobs, dependency graph, and runner matrices;
+- distribution builds, install/version validation, native-first publication, and failure alerts;
+- existing composite actions and release scripts;
+- shared package/build configuration, version derivation, and stable artifact metadata;
+- stable permissions, OIDC trusted-publisher entries, and existing `pypi` / `pypi-native` environments and approval rules.
+
+Create the reusable prerelease implementation alongside the stable path. Use isolated prerelease adapters or artifact preparation where behavior must differ; do not alter shared stable helpers. Some duplication is an intentional trade-off to protect the official release.
+
+Create dedicated prerelease environments, for example `pypi-prerelease` and `pypi-prerelease-native`, with new trusted-publisher entries. Permit Actions-created alpha tags without weakening protections on beta/RC/stable tags.
 
 ## Publishing and package contract
 
-`release-packages.yml` becomes the sole shared publishing implementation, called by CI and the stable/RC wrappers. It validates the tag, builds source/runtime/native artifacts, validates clean installations, and publishes:
+`release-packages.yml` becomes the shared **prerelease** publishing implementation, called by CI and the RC wrapper only. It validates the tag, builds source/runtime/native artifacts, validates clean installations, and publishes:
 
 1. `chunkhound-native` first;
 2. `chunkhound` only after native publication succeeds.
@@ -117,7 +131,7 @@ chunkhound==6.2.0a43
 Requires-Dist: chunkhound-native == 6.2.0a43
 ```
 
-Inject this constraint at build time from the Git-derived version; do not manually edit `pyproject.toml` for every release. Add release validation that inspects built main-wheel metadata for the exact dependency. This makes normal PyPI installation resolve the same matching native package CI tested.
+Inject this constraint only during isolated prerelease artifact preparation from the Git-derived version. Do not change shared `pyproject.toml`, build hooks, or stable metadata. Validate the prerelease main-wheel dependency before upload. Stable artifacts retain their current dependency contract.
 
 ## Job guard and failure behavior
 
@@ -154,7 +168,7 @@ Failed validation dependencies skip tagging automatically. PRs, merge-queue runs
 
 Documentation deployment and alpha tagging are independent downstream paths. A Pages deployment outage must not block a validated package release.
 
-For continuous deployment, publishing environments must allow alpha uploads without manual approval. If stable uploads require different controls, configure dedicated alpha environments with matching PyPI OIDC trusted-publisher entries.
+For continuous deployment, dedicated prerelease environments must allow alpha uploads without manual approval. Leave existing stable environments, approval rules, and trusted-publisher entries untouched.
 
 | Situation | Result |
 |---|---|
@@ -169,8 +183,8 @@ For continuous deployment, publishing environments must allow alpha uploads with
 1. Add `.github/release-channel.toml`.
 2. Add `prepare-alpha` and `release-alpha` jobs inside `ci.yml` with tag/SHA outputs and `GITHUB_TOKEN` tag creation.
 3. Resolve main CI queue behavior for every-push delivery; make allocation collision-safe and reruns idempotent. Coordinate Pages deployment separately.
-4. Extract release builds, validation, publication, and alerts into `release-packages.yml`; convert stable/RC workflows into thin callers.
-5. Refactor native-wheel actions, version checks, and alerts to accept explicit release tags; verify tag/SHA agreement before building.
-6. Permit Actions-created alpha tags, verify caller-aware PyPI OIDC trust, and configure environments for automatic alpha publication.
-7. Inject and validate the exact `chunkhound-native` dependency in release artifacts.
+4. Create reusable prerelease builds, validation, publication, and alerts in `release-packages.yml`; convert only `release-rc.yml` into a thin caller. Keep `release.yml` unchanged.
+5. Add prerelease-specific native-wheel adapters for explicit tags; verify tag/SHA agreement. Do not modify stable actions or scripts.
+6. Permit Actions-created alpha tags without weakening stable-tag protections; add dedicated prerelease environments and caller-aware OIDC entries without changing stable settings.
+7. Inject and validate the exact native dependency only in prerelease artifacts, keeping shared configuration and stable metadata unchanged.
 8. Document the channel policy and recovery steps in `RELEASING.md`.
