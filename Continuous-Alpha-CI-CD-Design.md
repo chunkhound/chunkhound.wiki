@@ -11,7 +11,8 @@ Publish a public PyPI alpha for every successful push to protected `main`, while
 ```text
 push to protected main
   -> ci.yml validates the exact commit
-  -> alpha-tag.yml allocates and pushes an alpha tag for that tested SHA
+     -> documentation deployment (independent downstream path)
+     -> alpha-tag job allocates and pushes an alpha tag for github.sha
   -> release-rc.yml builds, validates, and publishes the tag
   -> PyPI: chunkhound-native first, then chunkhound
 ```
@@ -20,11 +21,11 @@ Responsibilities stay separate:
 
 | Component | Responsibility |
 |---|---|
-| `ci.yml` | Validation only: Python/Rust tests, native-wheel and Watchman checks, old-Linux checks, docs build/deploy. It never publishes packages. |
-| `alpha-tag.yml` (new) | Release coordinator only. After successful push-triggered `main` CI, creates one alpha tag. It does not build or publish packages. |
+| `ci.yml` | Validation and alpha coordination in separate jobs: Python/Rust tests, native-wheel and Watchman checks, old-Linux checks, docs build/deploy, and downstream alpha tagging. It never uploads packages. |
+| `ci.yml / alpha-tag` (new job) | After required validation jobs succeed for a push to `main`, creates one alpha tag. It does not build or publish packages. |
 | `release-rc.yml` | Existing deployment workflow for alpha, beta, and RC tags. Builds artifacts, validates installations, and publishes to PyPI. |
 
-This deliberately reuses the established release implementation rather than creating a second build/publish path.
+This deliberately reuses the established release implementation rather than creating a second build/publish path. There is **no separate `alpha-tag.yml` workflow or `workflow_run` trigger**. Keeping alpha coordination in CI removes cross-workflow completion handling and makes the tested SHA directly available.
 
 ## Alpha version allocation
 
@@ -43,15 +44,23 @@ existing: v6.2.0a1, v6.2.0a2
 next:     v6.2.0a3
 ```
 
-It creates an **annotated** `vX.Y.ZaN` tag on `github.event.workflow_run.head_sha`—the commit CI actually tested, not a newer moving `main` head. Git tags remain the source of truth for Hatch VCS, package metadata, the Rust native-wheel version patch, and artifact traceability.
+It creates an **annotated** `vX.Y.ZaN` tag on `github.sha` from the push-triggered CI run—the commit CI actually tested, not a newer moving `main` head. Git tags remain the source of truth for Hatch VCS, package metadata, the Rust native-wheel version patch, and artifact traceability.
 
-Use a workflow-wide concurrency group for alpha allocation. This prevents close-together successful `main` commits from choosing the same `aN` value.
+Reruns are idempotent: if the tested SHA already has an alpha tag, report and reuse that tag instead of allocating another version. Recover failed release jobs separately; an existing tag does not generate a new push event.
+
+### Every-push concurrency requirement
+
+The existing shared main CI concurrency group is **not a durable queue**: default Actions concurrency can replace pending runs even with `cancel-in-progress: false`. It cannot guarantee an alpha for every push during bursts of merges.
+
+Before rollout, use reliable queuing where supported, or let main CI runs execute independently and make allocation collision-safe: fetch remote tags, choose the next free number, push without force, and refetch/retry if another run claimed the number. Do not silently drop intermediate successful pushes. Coordinate Pages deployment separately so older runs do not overwrite newer site deployments.
+
+This is an implementation requirement for the every-successful-push goal, not a switch to a latest-main-only channel.
 
 Channel convention:
 
 | Channel | Creator | Example | Trigger |
 |---|---|---|---|
-| Continuous alpha | `alpha-tag.yml` | `v6.2.0a43` | Successful push CI on `main` |
+| Continuous alpha | `ci.yml / alpha-tag` | `v6.2.0a43` | Successful push CI on `main` |
 | Beta | Maintainer | `v6.2.0b1` | Tag push |
 | RC | Maintainer | `v6.2.0rc1` | Tag push |
 | Stable | Maintainer | `v6.2.0` | Published GitHub Release |
@@ -69,7 +78,7 @@ One-time administrator setup:
 3. Permit the App in the `v*` tag ruleset.
 4. Store `ALPHA_RELEASE_APP_ID` and `ALPHA_RELEASE_APP_PRIVATE_KEY` as Actions secrets.
 
-Each `alpha-tag.yml` run uses `actions/create-github-app-token` to mint a short-lived installation token, then uses that token only to push the allocated tag. The App has no PyPI authority. Publishing remains controlled by GitHub environments and PyPI OIDC trusted publishing.
+Each `alpha-tag` job in `ci.yml` uses `actions/create-github-app-token` to mint a short-lived installation token, then uses that token only to push the allocated tag. The App has no PyPI authority. Publishing remains controlled by GitHub environments and PyPI OIDC trusted publishing.
 
 ## Publishing and package contract
 
@@ -89,12 +98,28 @@ Requires-Dist: chunkhound-native == 6.2.0a43
 
 Inject this constraint at build time from the Git-derived version; do not manually edit `pyproject.toml` for every release. Add release validation that inspects built main-wheel metadata for the exact dependency. This makes normal PyPI installation resolve the same matching native package CI tested.
 
-## Trigger guard and failure behavior
+## Job guard and failure behavior
 
-`alpha-tag.yml` is triggered from completed `CI` workflow runs and must proceed only when both conditions are true:
+Add the alpha coordinator as a downstream job in `ci.yml`:
 
-- CI concluded successfully;
-- the CI run was caused by a `push` to `main`, not a pull request or manual workflow run.
+```yaml
+alpha-tag:
+  needs:
+    - tests
+    - rust-checks
+    - site-build-validation
+    - watchman-rollout-gate
+    - native-wheel-smoke-arm64
+    - old-linux-wheel-smoke
+    - native-dev-macos
+  if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+```
+
+Failed validation dependencies skip tagging automatically. PRs, merge-queue runs, and manual CI runs never tag. The `needs` graph also waits transitively for the site build and Watchman runtime validation.
+
+Documentation deployment and alpha tagging are independent downstream paths. A Pages deployment outage must not block a validated package release.
+
+For continuous deployment, publishing environments must allow alpha uploads without manual approval. If stable uploads require different controls, configure dedicated alpha environments with matching PyPI OIDC trusted-publisher entries.
 
 | Situation | Result |
 |---|---|
@@ -107,8 +132,9 @@ Inject this constraint at build time from the Git-derived version; do not manual
 ## Implementation checklist
 
 1. Add `.github/release-channel.toml`.
-2. Add `alpha-tag.yml` plus a small alpha allocation/tagging script.
-3. Create, install, and authorize the GitHub App; save its App ID and private key as Actions secrets.
-4. Keep `release-rc.yml` as the only alpha build/publish workflow.
-5. Inject and validate the exact `chunkhound-native` dependency in release artifacts.
-6. Document the channel policy and recovery steps in `RELEASING.md`.
+2. Add an `alpha-tag` job inside `ci.yml` plus a small allocation/tagging script using `github.sha`.
+3. Resolve main CI queue behavior for every-push delivery; make allocation collision-safe and reruns idempotent. Coordinate Pages deployment separately.
+4. Create, install, and authorize the GitHub App; save its App ID and private key as Actions secrets.
+5. Keep `release-rc.yml` as the only alpha build/publish workflow and configure environments for automatic alpha publication.
+6. Inject and validate the exact `chunkhound-native` dependency in release artifacts.
+7. Document the channel policy and recovery steps in `RELEASING.md`.
