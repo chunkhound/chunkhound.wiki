@@ -134,10 +134,9 @@ Main stays green after each phase; users see no change until Phase 4/5.
 5. **Batch on Rust.** Rebuild `scan_files` on the matcher; point `indexing_coordinator`, `run.py`, `git_discovery`, `code_mapper` at it. Compare index results on real repos.
 6. **Delete old code.** Remove `ignore_engine.py`, the `os.walk` fallback, helpers and their tests, plus any escape hatch and shadow hook; update `src/AGENTS.md` §4–5 and `CHANGELOG.md`; run the full suite, `make rust-check`, `cargo test`, ruff, mypy, and the ~100k-event benchmark.
 
-**Release strategy (decision pending):** *Option A (suggested)* — merge phases 1–3 early (tests/dead code only), then phases 4–6 as one PR or stacked PRs released together, so no release carries both implementations (matches the "no intermediate release" decision). *Option B* — ship 4–5 with a one-release config escape hatch, remove in 6; easier rollback, but two implementations coexist for a while.
+**Release strategy (decided: Option A):** merge phases 1–3 early (tests and dead code only, no user-visible change). Phases 4–6 (realtime switch, batch switch, deletion) land as one PR or stacked PRs released together, so no release carries both implementations. No config escape hatch; the shadow-comparison hook is dev-only and removed before the switchover merges. Option B (one-release escape hatch) was considered and rejected: it keeps two implementations alive and able to disagree.
 
 ## Open questions
 
 - Whether to keep a minimal shadow-comparison hook after merge (default: remove before merge).
 - For known Python bugs, adopt the corrected Rust behavior (design default) or match Python exactly for now? Decide case by case.
-- Release strategy: Option A (early dead-code phases, one switchover release) vs Option B (escape hatch for one release).
