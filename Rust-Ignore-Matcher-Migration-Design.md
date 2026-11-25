@@ -97,7 +97,7 @@ Gitignore semantics differ subtly between the `ignore` crate and the hand-writte
 
  Deleted: 🐍 ignore_engine.py, 🐍 os.walk fallback, dead helpers
  Kept:    🐍 gitignore_backend setting
- Test-only: 🐍 pygit2 oracle, 🐍 tests/contracts/ matrix, 🦀 cargo tests
+ Test-only: 🐍 pygit2 oracle, 🐍 backend-parametrized tests/ignore/ matrix + tests/contracts/ batch-vs-realtime test, 🦀 cargo tests
 ```
 
 ## Upholding existing contracts and tests
@@ -113,16 +113,31 @@ Divergences found between Rust and Python are triaged one by one: a **Rust bug**
 
 A cross-path test asserts `scan_files` and `should_index` agree on every matrix path.
 
-## Plan
+## Test inventory (what exists today)
 
-1. **Characterize first:** build the shared parametrized matrix in `tests/contracts/` and make it green against the *current Python engine* (anchored/unanchored, `**`, negation, dir-only, nested `.gitignore`, character classes, `?`, `.chignore`, config excludes, include patterns, submodules, Windows paths, `index_unknown_files`, the anchor-pruning case). Run each case in both backend modes; `pygit2` is the oracle for libgit2 mode. Map each internal helper test to a matrix case.
-2. Rust matcher + Rust unit tests; rebuild `scan_files` on it.
-3. Run the same matrix on the Rust matcher through the Python wrapper; triage every disagreement (Rust fix vs. documented Python-bug exception). Add the `scan_files` ↔ `should_index` consistency test.
-4. Development-time shadow comparison (env flag) on real repos (nested `.gitignore`, negations, submodules); add every real disagreement to the matrix.
-5. Cutover: point `indexing_coordinator`, `run.py`, `git_discovery`, `code_mapper` and realtime adapters at the matcher; delete `ignore_engine.py`, the fallback scanner and dead helpers; update `src/AGENTS.md` §4–5 and `CHANGELOG.md`.
-6. Verification: all behavior-contract tests unchanged and green, `make rust-check`, `cargo test`, ruff, mypy, smoke tests, full suite, and a `should_index` burst benchmark (~100k events; no index-result regression, faster `should_index`).
+`tests/contracts/` already exists (~50 end-to-end pipeline contracts via `pipeline_harness.py`); none test ignore semantics directly. Ignore semantics are covered mostly in `tests/ignore/`, `tests/realtime/`, `tests/integration/` — **almost all on the Python engine only**.
+
+- **Covered (Python only):** anchored/unanchored, `**`, negation, dir-only, nested `.gitignore`, nested repos, non-repo root-only overlay, Windows normalization, `index_unknown_files`, include patterns.
+- **Missing:** character classes and `?`; a real `.chignore`; `.git/info/exclude`; real `core.excludesFile` end to end (only mocked helper tests); tracked-but-ignored under libgit2; a real submodule.
+- **Thin/partial:** libgit2 backend has one test (`foo/`); config excludes tested as functions, not through the repo-aware engine; batch vs realtime compared for only one layout (`test_filter_consistency_realtime_cleanup.py`), and `test_realtime_ignore_parity.py` compares realtime to git, not to batch.
+- **Fixtures:** no backend fixture exists; parity tests copy-paste `run_git` / `git_ignored` / `engine_ignored` helpers.
+- **Helper tests → what must be preserved before deleting:** `test_fnmatch_to_gitignore.py` → config-exclude matrix cases; `test_prune_helpers.py` + `test_detect_repo_roots_gitignore_prune.py` → batch-scan cases incl. anchor-pruning; `test_global_gitignore.py` → end-to-end `core.excludesFile` case; `test_discovery_backend_gitignore_prune.py` → mostly internal (repo-root cache key), may be dropped; log-once tests in `test_realtime_ignore_parity.py` → **keep** (wrapper must still log errors once); fast-path-decline tests in `test_rust_scanner.py` → removed with the fallback.
+
+## Plan (mergeable phases)
+
+Main stays green after each phase; users see no change until Phase 4/5.
+
+1. **Safety net (tests only, no Rust).** Extract the shared git-oracle helpers and add a `backend` fixture (python, libgit2; rust later) in `tests/ignore/`. Parametrize the existing parity tests over it so libgit2 gets the same cases. Add the missing cases above. Add a batch-vs-realtime comparison across all cases in `tests/contracts/`. Record the helper-test mapping. *Done when green on both existing backends, `pygit2` as oracle.*
+2. **Rust matcher, unused.** `IgnoreMatcher` module + PyO3 class + Rust unit tests, thin Python wrapper matching the `_IgnoreMatcher` Protocol. Add `rust` to the backend fixture; known divergences are explicit xfails. Dead at runtime.
+3. **Matrix parity.** Fix Rust bugs until the matrix passes; document Python-bug exceptions; add `scan_files` ↔ `should_index` consistency test; dev-only shadow comparison behind an env flag. *Done when no unexplained xfails.*
+4. **Realtime on Rust.** `RealtimePathFilter` becomes a wrapper over the matcher (biggest speed win, guarded by the realtime parity tests).
+5. **Batch on Rust.** Rebuild `scan_files` on the matcher; point `indexing_coordinator`, `run.py`, `git_discovery`, `code_mapper` at it. Compare index results on real repos.
+6. **Delete old code.** Remove `ignore_engine.py`, the `os.walk` fallback, helpers and their tests, plus any escape hatch and shadow hook; update `src/AGENTS.md` §4–5 and `CHANGELOG.md`; run the full suite, `make rust-check`, `cargo test`, ruff, mypy, and the ~100k-event benchmark.
+
+**Release strategy (decision pending):** *Option A (suggested)* — merge phases 1–3 early (tests/dead code only), then phases 4–6 as one PR or stacked PRs released together, so no release carries both implementations (matches the "no intermediate release" decision). *Option B* — ship 4–5 with a one-release config escape hatch, remove in 6; easier rollback, but two implementations coexist for a while.
 
 ## Open questions
 
 - Whether to keep a minimal shadow-comparison hook after merge (default: remove before merge).
 - For known Python bugs, adopt the corrected Rust behavior (design default) or match Python exactly for now? Decide case by case.
+- Release strategy: Option A (early dead-code phases, one switchover release) vs Option B (escape hatch for one release).
