@@ -53,14 +53,76 @@ One Rust matcher (new module next to `scan_files`), exposed as a PyO3 class:
 
 Gitignore semantics differ subtly between the `ignore` crate and the hand-written Python engine. Mitigation: run both implementations on real repos (nested `.gitignore`, negations, submodules) during development, log disagreements, and resolve each as either a Rust fix or a known Python bug.
 
+## Flow today vs. after (🐍 = Python, 🦀 = Rust)
+
+**Today — two implementations**
+
+```
+ BATCH INDEXING                                REAL-TIME WATCHING
+ 🐍 run.py, IndexingCoordinator,               🐍 watchman / watchdog adapters
+    code_mapper, git_discovery                          |
+        |                                               v
+        v                                     🐍 RealtimePathFilter (per event)
+ 🐍 file_patterns.py (~930 lines)                       |
+   |-- fast path --> 🦀 scan_files                      |
+   |    (ignore crate: extensions, names,               |
+   |     skip_dirs, simple excludes; NO .gitignore)     |
+   |-- slow path --> 🐍 os.walk fallback                |
+   |    (anchor-pruning bug)                            |
+   +--------> 🐍 ignore_engine.py (~840 lines) <--------+
+              pathspec, repo-aware
+                |-- python mode: .chignore + nested .gitignore
+                '-- libgit2 mode via 🐍 pygit2
+                         |
+                         v
+              include / skip decision
+```
+
+**After — one matcher**
+
+```
+ 🐍 run.py, IndexingCoordinator,               🐍 watchman / watchdog adapters
+    code_mapper, git_discovery                          |
+        |                                     🐍 RealtimePathFilter (thin wrapper)
+        v                                               |
+ 🦀 scan_files (rebuilt on matcher)                     |
+        +-------------------+---------------------------+
+                            v
+          🦀 IgnoreMatcher (PyO3 class, `ignore` crate)
+             should_index(path), matches(path, is_dir)
+               |-- python mode: .chignore + nested .gitignore
+               '-- libgit2-style mode (no git2 dependency)
+                            v
+                 include / skip decision (same for both paths)
+
+ Deleted: 🐍 ignore_engine.py, 🐍 os.walk fallback, dead helpers
+ Kept:    🐍 gitignore_backend setting
+ Test-only: 🐍 pygit2 oracle, 🐍 tests/contracts/ matrix, 🦀 cargo tests
+```
+
+## Upholding existing contracts and tests
+
+About 25 existing test files cover this area. **Rule: a test is removed only when its subject is removed.**
+
+| Group | Files | Treatment |
+|---|---|---|
+| Behavior contracts | `tests/ignore/test_git_parity*.py`, `test_libgit2_backend_parity.py`, `test_repo_aware_engine.py`, `test_windows_normalization.py`; `tests/realtime/test_realtime_ignore_parity.py`, `test_filter_consistency_realtime_cleanup.py`, `test_realtime_unknown_extension_opt_out.py`; `tests/integration/test_discovery_*`, `test_root_file_discovery_defaults.py`; `tests/test_rust_scanner.py`, `tests/test_file_patterns_exclude.py` | Must pass on the Rust matcher. Only setup code (how the matcher is built) may change; expected include/skip results stay. |
+| Internal helper tests | `test_prune_helpers.py`, `test_fnmatch_to_gitignore.py`, `test_file_patterns_wildcard_dirs.py`, `test_global_gitignore.py`, `test_detect_repo_roots_gitignore_prune.py`, `test_discovery_backend_gitignore_prune.py` | Port the behavior each protects into a matrix case, then delete the test together with its helper. Record the mapping (test → matrix case / Rust test) before deleting. |
+
+Divergences found between Rust and Python are triaged one by one: a **Rust bug** is fixed; a **known Python bug** (e.g. anchor-pruning) becomes an explicit, documented exception with the corrected expectation and a CHANGELOG note. Nothing is dropped silently.
+
+A cross-path test asserts `scan_files` and `should_index` agree on every matrix path.
+
 ## Plan
 
-1. Rust matcher + Rust unit tests; rebuild `scan_files` on it.
-2. Development-time shadow comparison (env flag) and disagreement report.
-3. Shared parametrized contract matrix in `tests/contracts/` (anchored/unanchored, `**`, negation, dir-only, nested `.gitignore`, character classes, `?`, the anchor-pruning case), with `pygit2` as oracle for `libgit2` mode.
-4. Cutover: point `indexing_coordinator`, `run.py`, `git_discovery`, `code_mapper` and realtime adapters at the matcher; delete `ignore_engine.py`, the fallback scanner and dead helpers; update `src/AGENTS.md` §4–5 and `CHANGELOG.md`.
-5. Verification: `make rust-check`, `cargo test`, ruff, mypy, smoke tests, full suite, and a `should_index` burst benchmark (~100k events).
+1. **Characterize first:** build the shared parametrized matrix in `tests/contracts/` and make it green against the *current Python engine* (anchored/unanchored, `**`, negation, dir-only, nested `.gitignore`, character classes, `?`, `.chignore`, config excludes, include patterns, submodules, Windows paths, `index_unknown_files`, the anchor-pruning case). Run each case in both backend modes; `pygit2` is the oracle for libgit2 mode. Map each internal helper test to a matrix case.
+2. Rust matcher + Rust unit tests; rebuild `scan_files` on it.
+3. Run the same matrix on the Rust matcher through the Python wrapper; triage every disagreement (Rust fix vs. documented Python-bug exception). Add the `scan_files` ↔ `should_index` consistency test.
+4. Development-time shadow comparison (env flag) on real repos (nested `.gitignore`, negations, submodules); add every real disagreement to the matrix.
+5. Cutover: point `indexing_coordinator`, `run.py`, `git_discovery`, `code_mapper` and realtime adapters at the matcher; delete `ignore_engine.py`, the fallback scanner and dead helpers; update `src/AGENTS.md` §4–5 and `CHANGELOG.md`.
+6. Verification: all behavior-contract tests unchanged and green, `make rust-check`, `cargo test`, ruff, mypy, smoke tests, full suite, and a `should_index` burst benchmark (~100k events; no index-result regression, faster `should_index`).
 
 ## Open questions
 
 - Whether to keep a minimal shadow-comparison hook after merge (default: remove before merge).
+- For known Python bugs, adopt the corrected Rust behavior (design default) or match Python exactly for now? Decide case by case.
