@@ -1,6 +1,6 @@
 # Rust Ignore-Matcher Migration — Design (ALGINF-5737)
 
-Status: **Planned** (design agreed, implementation not started)
+Status: **In progress** — Phase 1 implemented (PR [#583](https://github.com/chunkhound/chunkhound/pull/583), branch `phase1-ignore-contracts`)
 
 ## Why
 
@@ -123,11 +123,35 @@ A cross-path test asserts `scan_files` and `should_index` agree on every matrix 
 - **Fixtures:** no backend fixture exists; parity tests copy-paste `run_git` / `git_ignored` / `engine_ignored` helpers.
 - **Helper tests → what must be preserved before deleting:** `test_fnmatch_to_gitignore.py` → config-exclude matrix cases; `test_prune_helpers.py` + `test_detect_repo_roots_gitignore_prune.py` → batch-scan cases incl. anchor-pruning; `test_global_gitignore.py` → end-to-end `core.excludesFile` case; `test_discovery_backend_gitignore_prune.py` → mostly internal (repo-root cache key), may be dropped; log-once tests in `test_realtime_ignore_parity.py` → **keep** (wrapper must still log errors once); fast-path-decline tests in `test_rust_scanner.py` → removed with the fallback.
 
+*(Baseline above is pre-Phase-1. See Phase 1 results below for current state.)*
+
+## Phase 1 results (tests only, zero production code changes)
+
+PR [#583](https://github.com/chunkhound/chunkhound/pull/583), branch `phase1-ignore-contracts`. 80 passed, 3 skipped, 12 xfailed, 0 failed. Skips are environment preconditions only (git missing, `pygit2` missing, Windows-only test on non-Windows) — never a silenced disagreement. Every xfail is `strict=True, raises=AssertionError` with a factual reason and code pointer, so a setup bug can't masquerade as an expected failure.
+
+**12 xfail items / 8 root causes** (documented disagreements, not bugs introduced by this PR):
+1. libgit2 doesn't honor a `!keep.log` re-include after a nested `.gitignore` exclude.
+2. Global `scratch/` pattern flattened to `**/scratch/` misses nested files in batch (`indexing_coordinator.py`, `file_patterns.py`).
+3. Python realtime has no `core.excludesFile` source; libgit2 does.
+4. Design doc says python mode honors `.chignore`; the code removed that source (`ignore_engine.py:135`) — doc/code gap, corrected below.
+5. Git-repo batch ignores user `exclude_patterns` (`indexing_coordinator.py` ~L3177), both backends — **flagged as a real bug, not fixed in Phase 1.**
+6. Submodule: parent `*.txt` rule not applied inside a nested repo root, both backends; git disagrees.
+7. libgit2 reports a submodule's inner directory as ignored; git doesn't.
+8. Python realtime admits files excluded via `.git/info/exclude`; batch (via `git ls-files`) excludes them.
+
+**Doc correction:** the Backend modes section above says python mode "honors `.chignore`" — that's no longer true; the code path for it was removed. Tests assert current code behavior (not honored) and record the doc/code gap as xfail item 4.
+
+**Two production bugs found and flagged, not fixed in this phase (future follow-up):**
+- `RepoAwareLibgit2Evaluator`'s docstring (`ignore_engine.py:693`) claims a python fallback when the libgit2 repo fails to open; none exists — confirmed by forcing the failure (silently admits everything instead of falling back).
+- `_discover_files_via_git` (`indexing_coordinator.py` ~L3177) drops the caller's `exclude_patterns` for git-backed batch discovery, using only config defaults.
+
+Reviewed twice (independent read-only reviewers); round 2 verdict: **SOUND**.
+
 ## Plan (mergeable phases)
 
 Main stays green after each phase; users see no change until Phase 4/5.
 
-1. **Safety net (tests only, no Rust).** Extract the shared git-oracle helpers and add a `backend` fixture (python, libgit2; rust later) in `tests/ignore/`. Parametrize the existing parity tests over it so libgit2 gets the same cases. Add the missing cases above. Add a batch-vs-realtime comparison across all cases in `tests/contracts/`. Record the helper-test mapping. *Done when green on both existing backends, `pygit2` as oracle.*
+1. **Safety net (tests only, no Rust).** ✅ **Implemented** — PR [#583](https://github.com/chunkhound/chunkhound/pull/583), branch `phase1-ignore-contracts` (not yet merged to `main`). Extracted shared git-oracle helpers and added a `backend` fixture (python, libgit2; `rust` hook ready for Phase 2) in `tests/ignore/`. Parametrized the existing parity tests over it. Added the missing cases (character classes, `?`, `.git/info/exclude`, `.chignore`, tracked-but-ignored, config excludes, submodule, `core.excludesFile`, user-exclude subtrees). Added `tests/contracts/test_ignore_batch_realtime_consistency.py` for batch-vs-realtime agreement. Recorded the helper-test mapping in `tests/ignore/_git_oracle.py`'s header; no old helper tests deleted yet. Zero production code changed. Result: 80 passed, 3 skipped (git/pygit2/Windows-only preconditions), 12 `xfail(strict=True, raises=AssertionError)` — each names a real, documented disagreement and its code location (see below), not a silenced failure. Two independent read-only reviews done; second round verdict **SOUND**.
 2. **Rust matcher, unused.** `IgnoreMatcher` module + PyO3 class + Rust unit tests, thin Python wrapper matching the `_IgnoreMatcher` Protocol. Add `rust` to the backend fixture; known divergences are explicit xfails. Dead at runtime.
 3. **Matrix parity.** Fix Rust bugs until the matrix passes; document Python-bug exceptions; add `scan_files` ↔ `should_index` consistency test; dev-only shadow comparison behind an env flag. *Done when no unexplained xfails.*
 4. **Realtime on Rust.** `RealtimePathFilter` becomes a wrapper over the matcher (biggest speed win, guarded by the realtime parity tests).
