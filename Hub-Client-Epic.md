@@ -49,7 +49,7 @@ Legend: ✅ merged, 🔵 PR open, ⬜ not started.
 | **PR0b** | Parser pools pinned to `spawn`; `CHUNKHOUND_MP_START_METHOD` retired with a one-time warning | ✅ merged 2026-11-29 | [#597](https://github.com/chunkhound/chunkhound/pull/597) |
 | **PR1** | CI: tests sharded by equal count, shard membership contract | ✅ merged 2026-11-29 | [#599](https://github.com/chunkhound/chunkhound/pull/599) |
 | **PR1b** | Release: every official wheel and the sdist pin `chunkhound-native==<version>`; publication gate verifies it | ✅ merged 2026-11-30 | [#601](https://github.com/chunkhound/chunkhound/pull/601) |
-| **PR2** | Index-format constants in Python and Rust with a parity test; fresh DB stamped with current version; format/WAL/VSS preflight | ⬜ | – |
+| **PR2** | Index format, standalone part: shared constants and stamps (Python), Rust format/WAL/VSS preflight, Python/Rust parity test. The Python inspection/preflight and provider wiring moved to PR5 (they need ownership leases) | ⬜ | – |
 | **PR3** | Native coordination: leases, install transaction with rollback, cancellation token (additive Rust API, import-guarded in Python) | ⬜ | – |
 | **PR6** | Native pipeline cancellation and embed retry (mechanical reindent commit separate from logic commit) | ⬜ | – |
 | **Native release** | Publish `chunkhound-native` with the lease API (6.3.0 proposed). Required before PR5. | ⬜ needs maintainer decision | – |
@@ -96,11 +96,11 @@ Order: PR0/PR1/PR1b/PR2 → PR3 → PR6 → native release → PR4 → PR5 → P
 | Stage | Main files | ~Lines | User-visible change |
 |---|---|---|---|
 | PR1b | `hatch_build.py`, `scripts/validate_release_artifacts.py`, `release-packages.yml`, `RELEASING.md`, release contract tests | 550 | Official wheels install only with the matching native. Ordinary and editable builds unchanged |
-| PR2 | `core/index_format.py`, `providers/database/index_format.py`, Rust `schema.rs` preflight, parity test | 1.6k | Unsupported format or WAL-from-HNSW DB refused with guidance instead of replayed |
+| PR2 | `core/index_format.py`, stamp helpers, Rust `schema.rs`/`mod.rs` preflight, parity test | 1.0k | Unsupported format or WAL-from-HNSW DB refused with guidance instead of replayed |
 | PR3 | `src/database_coordination/*`, `cancellation.rs`, `chunkhound_native/__init__.py` | 2.0k | None (additive) |
 | PR6 | `src/pipeline/*`, `src/embed/*` | 2.2k | Ctrl-C waits for admitted native work |
 | PR4 | `interfaces/database_provider.py`, registry, `database_factory.py`, `search.py` | 1.0k | `create_services` owns the registry |
-| PR5 | `ownership.py`, `lifecycle.py`, serial executor, DuckDB provider, MCP base | 7k | Failed `connect()` no longer closes the provider; lock file next to DB |
+| PR5 | `ownership.py`, `lifecycle.py`, serial executor, DuckDB provider, MCP base, plus Python index-format inspection/preflight and provider wiring moved from PR2 | 7.5k | Failed `connect()` no longer closes the provider; lock file next to DB |
 | PR7 | `hub/*`, `hub_config.py`, `http_redirects.py` | 5k | None, importable only |
 | PR8 | `pull.py`, `run.py` hub flow, README, configuration docs, CHANGELOG | 3k | `pull`, `--trust`, `--forget-trust`, cold bootstrap |
 
