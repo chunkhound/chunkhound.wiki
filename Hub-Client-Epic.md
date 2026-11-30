@@ -48,7 +48,7 @@ Legend: ✅ merged, 🔵 PR open, ⬜ not started.
 | **PR0a** | LanceDB batched chunk deletion (chunks of 1000, dedup) | ✅ merged 2026-11-29 | [#596](https://github.com/chunkhound/chunkhound/pull/596) |
 | **PR0b** | Parser pools pinned to `spawn`; `CHUNKHOUND_MP_START_METHOD` retired with a one-time warning | ✅ merged 2026-11-29 | [#597](https://github.com/chunkhound/chunkhound/pull/597) |
 | **PR1** | CI: tests sharded by equal count, shard membership contract | ✅ merged 2026-11-29 | [#599](https://github.com/chunkhound/chunkhound/pull/599) |
-| **PR1b** | Release: every official wheel and the sdist pin `chunkhound-native==<version>`; publication gate verifies it | 🔵 open, in review | [#601](https://github.com/chunkhound/chunkhound/pull/601) |
+| **PR1b** | Release: every official wheel and the sdist pin `chunkhound-native==<version>`; publication gate verifies it | ✅ merged 2026-11-30 | [#601](https://github.com/chunkhound/chunkhound/pull/601) |
 | **PR2** | Index-format constants in Python and Rust with a parity test; fresh DB stamped with current version; format/WAL/VSS preflight | ⬜ | – |
 | **PR3** | Native coordination: leases, install transaction with rollback, cancellation token (additive Rust API, import-guarded in Python) | ⬜ | – |
 | **PR6** | Native pipeline cancellation and embed retry (mechanical reindent commit separate from logic commit) | ⬜ | – |
@@ -67,7 +67,7 @@ flowchart LR
   subgraph indep[Independent]
     PR0[PR0a #596 / PR0b #597 ✅]
     PR1[PR1 CI sharding #599 ✅]
-    PR1b[PR1b release pinning #601 🔵]
+    PR1b[PR1b release pinning #601 ✅]
   end
   PR2[PR2 index format]
   PR3[PR3 native coordination]
