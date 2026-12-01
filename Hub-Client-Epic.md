@@ -50,7 +50,7 @@ Legend: ✅ merged, 🔵 PR open, ⬜ not started.
 | **PR1** | CI: tests sharded by equal count, shard membership contract | ✅ merged 2026-11-29 | [#599](https://github.com/chunkhound/chunkhound/pull/599) |
 | **PR1b** | Release: every official wheel and the sdist pin `chunkhound-native==<version>`; publication gate verifies it | ✅ merged 2026-11-30 | [#601](https://github.com/chunkhound/chunkhound/pull/601) |
 | **PR2** | Index format, standalone part: shared constants and stamps (Python), Rust format/WAL/VSS preflight, Python/Rust parity test. The Python inspection/preflight and provider wiring moved to PR5 (they need ownership leases) | ✅ merged | [#602](https://github.com/chunkhound/chunkhound/pull/602) |
-| **PR3** | Native coordination: leases, interruption-safe install transaction (fault-injection tested), cancellation token, shared lease in native DuckDB open/read (additive Rust API; nothing in Python calls it yet) | 🟡 open | [#609](https://github.com/chunkhound/chunkhound/pull/609) |
+| **PR3** | Native coordination: leases, interruption-safe install transaction (fault-injection tested), cancellation token, shared lease in native DuckDB open/read (additive Rust API; nothing in Python calls it yet) | ✅ merged 2026-12-01 | [#609](https://github.com/chunkhound/chunkhound/pull/609) |
 | **PR6** | Native pipeline cancellation and embed retry (mechanical reindent commit separate from logic commit) | ⬜ | – |
 | **Native release** | Publish `chunkhound-native` with the lease API (6.3.0 proposed). Required before PR5. | ⬜ needs maintainer decision | – |
 | **PR4** | `DatabaseProvider` protocol gets `ensure_ready`/`bind_services`; one composition root | ⬜ | – |
@@ -70,7 +70,7 @@ flowchart LR
     PR1b[PR1b release pinning #601 ✅]
   end
   PR2[PR2 index format #602 ✅]
-  PR3[PR3 native coordination #609]
+  PR3[PR3 native coordination #609 ✅]
   PR6[PR6 native pipeline cancel]
   REL{{native release}}
   PR4[PR4 provider protocol]
