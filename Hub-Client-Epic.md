@@ -1,6 +1,6 @@
 # Hub Client Epic: overview and split plan
 
-Status as of 2026-11-30. Umbrella PR: [#442](https://github.com/chunkhound/chunkhound/pull/442) (stays open as reference, closes when the last stage merges). Reviewers (ofriw, HananKavitzAmat) asked for it to be split; this page is the map. Every stage links its PR once opened.
+Status as of 2026-12-02. Umbrella PR: [#442](https://github.com/chunkhound/chunkhound/pull/442) (stays open as reference, closes when the last stage merges). Reviewers (ofriw, HananKavitzAmat) asked for it to be split; this page is the map. Every stage links its PR once opened.
 
 ## 1. What the epic delivers
 
@@ -51,9 +51,9 @@ Legend: ✅ merged, 🔵 PR open, ⬜ not started.
 | **PR1b** | Release: every official wheel and the sdist pin `chunkhound-native==<version>`; publication gate verifies it | ✅ merged 2026-11-30 | [#601](https://github.com/chunkhound/chunkhound/pull/601) |
 | **PR2** | Index format, standalone part: shared constants and stamps (Python), Rust format/WAL/VSS preflight, Python/Rust parity test. The Python inspection/preflight and provider wiring moved to PR5 (they need ownership leases) | ✅ merged | [#602](https://github.com/chunkhound/chunkhound/pull/602) |
 | **PR3** | Native coordination: leases, interruption-safe install transaction (fault-injection tested), cancellation token, shared lease in native DuckDB open/read (additive Rust API; nothing in Python calls it yet) | ✅ merged 2026-12-01 | [#609](https://github.com/chunkhound/chunkhound/pull/609) |
-| **PR6** | Native pipeline cancellation and embed retry (mechanical reindent commit separate from logic commit) | 🟡 open | [#612](https://github.com/chunkhound/chunkhound/pull/612) |
-| **Native release** | Publish `chunkhound-native` with the lease API (6.3.0 proposed). Required before PR5. | ⬜ needs maintainer decision | – |
-| **PR4** | `DatabaseProvider` protocol gets `ensure_ready`/`bind_services`; one composition root | ⬜ | – |
+| **PR6** | Native pipeline cancellation and embed retry (mechanical reindent commit separate from logic commit) | ✅ merged 2026-12-02 | [#612](https://github.com/chunkhound/chunkhound/pull/612) |
+| **Native release** | Not a gate. CI builds native from the checkout and alphas publish both packages from main; PR5 sets the `chunkhound-native` floor to the 6.3.0 alpha line carrying the lease API, stable pins it exactly. | ✅ decided 2026-12-02 | – |
+| **PR4** | Provider protocol and one composition root: `DatabaseProvider.bind_services()`, registry composes one service graph (`configure(embedding_manager=)`, `configure_existing`), `create_services(registry=)`. `ensure_ready*` moves to PR5 with the readiness code | 🟡 open | [#618](https://github.com/chunkhound/chunkhound/pull/618) |
 | **PR5** | DB lifecycle, ownership, bounded drain; raises the `chunkhound-native` floor | ⬜ | – |
 | **PR7** | Hub library (manifest, trust, archive limits, transport policy), not wired to CLI | ⬜ | – |
 | **PR8** | CLI wiring and docs | ⬜ | – |
@@ -71,9 +71,9 @@ flowchart LR
   end
   PR2[PR2 index format #602 ✅]
   PR3[PR3 native coordination #609 ✅]
-  PR6[PR6 native pipeline cancel #612]
-  REL{{native release}}
-  PR4[PR4 provider protocol]
+  PR6[PR6 native pipeline cancel #612 ✅]
+  REL{{native floor: alpha, not a gate}}
+  PR4[PR4 provider protocol #618]
   PR5[PR5 DB lifecycle]
   PR7[PR7 hub library]
   PR8[PR8 CLI + docs]
@@ -89,7 +89,7 @@ flowchart LR
   PR7 --> PR8
 ```
 
-Order: PR0/PR1/PR1b/PR2 → PR3 → PR6 → native release → PR4 → PR5 → PR7 → PR8.
+Order: PR0/PR1/PR1b/PR2 → PR3 → PR6 (merged) → PR4 → PR5 → PR7 → PR8. The native release is no longer a gate.
 
 ## 3. Per-stage detail
 
@@ -113,7 +113,8 @@ Order: PR0/PR1/PR1b/PR2 → PR3 → PR6 → native release → PR4 → PR5 → P
 | Unbounded drains, removed 10 s embed-close bound | PR5 |
 | Install rollback failures (restore rename, marker, backup deletion) | PR3 (fault-injection tests) |
 | Trust UX: origin before `--trust`, trust persisted before layout selection | PR8 |
-| getattr copies of `ensure_ready`, two composition roots | PR4 |
+| Two composition roots, provider reaching up into the global registry | PR4 |
+| getattr copies of `ensure_ready` (exist only in the hub branch) | PR5 (with `ensure_ready*`) |
 | Cold inventory duplicated in Python and Rust | PR3 + PR7 (one list, parity test) |
 | Index-format constants parity, stamp writes current version | PR2 |
 | Hub tests 13k lines, mock-heavy | rewritten as contract tests inside each PR |
@@ -122,7 +123,7 @@ Order: PR0/PR1/PR1b/PR2 → PR3 → PR6 → native release → PR4 → PR5 → P
 
 ## 5. Open decisions
 
-1. Native release: is a `chunkhound-native` 6.3.0 (PR2/PR3/PR6 Rust) acceptable? PR5 onward cannot merge without it.
+1. Native floor value for PR5: agree with maintainers on the exact 6.3.0 alpha the floor names (resolved: no stable release is required first).
 2. HTTP policy for hub manifest and artifacts (recommended: https only, loopback http allowed, same-origin or https artifacts, opt-in for internal http).
 3. Bounded drain: warn after N seconds, or second Ctrl-C hard exit ([#581](https://github.com/chunkhound/chunkhound/issues/581)).
 4. Release pinning of stable/beta/rc wheels (PR1b) needs maintainer confirmation.
