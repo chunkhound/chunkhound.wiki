@@ -1,6 +1,6 @@
 # Rust Ignore-Matcher Migration — Design (ALGINF-5737)
 
-Status: **In progress** — Phase 1 implemented (PR [#583](https://github.com/chunkhound/chunkhound/pull/583), branch `phase1-ignore-contracts`)
+Status: **In progress** — Phases 1–2 implemented (Phase 1: PR [#583](https://github.com/chunkhound/chunkhound/pull/583); Phase 2: PR [#603](https://github.com/chunkhound/chunkhound/pull/603))
 
 ## Why
 
@@ -147,12 +147,26 @@ PR [#583](https://github.com/chunkhound/chunkhound/pull/583), branch `phase1-ign
 
 Reviewed twice (independent read-only reviewers); round 2 verdict: **SOUND**.
 
+## Phase 2 results (Rust matcher added, dead at runtime)
+
+PR [#603](https://github.com/chunkhound/chunkhound/pull/603), branch `phase2-rust-ignore-main` (merged to `main` 2026-12-06). Adds the native matcher and wires it into the test matrix only — **nothing in production imports it**.
+
+- Native `IgnoreMatcher` under `src/ignore_matcher/` (`matcher.rs`, `mod.rs`, `py.rs`) with a PyO3 class, exposing the same surface as the design: `should_index(path)` and `matches(path, is_dir)`, returning `MatchInfo | None`. It copies both Python modes: `python` semantics (`.chignore`, nested `.gitignore`, root-only gitignore for non-repo trees) and `libgit2` semantics (config excludes first, nearest-repo rules, `.git/info/exclude`, `core.excludesFile`; no `.chignore`; fail open outside repos).
+- Thin Python wrapper `chunkhound/utils/rust_ignore_matcher.py` matching the `_IgnoreMatcher` Protocol, returning the same `MatchInfo | None` shape as the Python engine.
+- Two test backends, `rust` (python semantics) and `rust-libgit2` (libgit2 semantics), join the shared matrix in `tests/ignore/_backends.py`. Batch and realtime pipeline tests skip Rust values only when listed in `RUST_PIPELINE_SKIP_TESTS`; any other Rust value reaching a pipeline fails loudly.
+- Wheel smoke test asserts the new `IgnoreMatcher` export.
+- Decision reaffirmed: match Python behaviour wherever possible; divergences from git are kept only where Python is clearly buggy.
+
+**Verification:** `DUCKDB_DOWNLOAD_LIB=1 cargo test` → 162 passed; `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings` clean; `pytest tests/ignore tests/contracts tests/realtime/test_realtime_ignore_parity.py tests/test_smoke.py` → 385 passed, 32 skipped, 16 xfailed; `ruff check` and `mypy` clean on touched files.
+
+**Not in this PR:** realtime and batch are not switched to Rust; `scan_files` is not rebuilt on the matcher; Windows and macOS are not verified locally.
+
 ## Plan (mergeable phases)
 
 Main stays green after each phase; users see no change until Phase 4/5.
 
-1. **Safety net (tests only, no Rust).** ✅ **Implemented** — PR [#583](https://github.com/chunkhound/chunkhound/pull/583), branch `phase1-ignore-contracts` (not yet merged to `main`). Extracted shared git-oracle helpers and added a `backend` fixture (python, libgit2; `rust` hook ready for Phase 2) in `tests/ignore/`. Parametrized the existing parity tests over it. Added the missing cases (character classes, `?`, `.git/info/exclude`, `.chignore`, tracked-but-ignored, config excludes, submodule, `core.excludesFile`, user-exclude subtrees). Added `tests/contracts/test_ignore_batch_realtime_consistency.py` for batch-vs-realtime agreement. Recorded the helper-test mapping in `tests/ignore/_git_oracle.py`'s header; no old helper tests deleted yet. Zero production code changed. Result: 80 passed, 3 skipped (git/pygit2/Windows-only preconditions), 12 `xfail(strict=True, raises=AssertionError)` — each names a real, documented disagreement and its code location (see below), not a silenced failure. Two independent read-only reviews done; second round verdict **SOUND**.
-2. **Rust matcher, unused.** `IgnoreMatcher` module + PyO3 class + Rust unit tests, thin Python wrapper matching the `_IgnoreMatcher` Protocol. Add `rust` to the backend fixture; known divergences are explicit xfails. Dead at runtime.
+1. **Safety net (tests only, no Rust).** ✅ **Implemented** — PR [#583](https://github.com/chunkhound/chunkhound/pull/583), branch `phase1-ignore-contracts` (merged to `main` 2026-11-30). Extracted shared git-oracle helpers and added a `backend` fixture (python, libgit2; `rust` hook ready for Phase 2) in `tests/ignore/`. Parametrized the existing parity tests over it. Added the missing cases (character classes, `?`, `.git/info/exclude`, `.chignore`, tracked-but-ignored, config excludes, submodule, `core.excludesFile`, user-exclude subtrees). Added `tests/contracts/test_ignore_batch_realtime_consistency.py` for batch-vs-realtime agreement. Recorded the helper-test mapping in `tests/ignore/_git_oracle.py`'s header; no old helper tests deleted yet. Zero production code changed. Result: 80 passed, 3 skipped (git/pygit2/Windows-only preconditions), 12 `xfail(strict=True, raises=AssertionError)` — each names a real, documented disagreement and its code location (see below), not a silenced failure. Two independent read-only reviews done; second round verdict **SOUND**.
+2. **Rust matcher, unused.** ✅ **Implemented** — PR [#603](https://github.com/chunkhound/chunkhound/pull/603), branch `phase2-rust-ignore-main` (merged to `main` 2026-12-06). `IgnoreMatcher` module + PyO3 class + Rust unit tests, thin Python wrapper matching the `_IgnoreMatcher` Protocol. Added `rust` and `rust-libgit2` to the backend fixture; known divergences are explicit xfails. Dead at runtime. See Phase 2 results above.
 3. **Matrix parity.** Fix Rust bugs until the matrix passes; document Python-bug exceptions; add `scan_files` ↔ `should_index` consistency test; dev-only shadow comparison behind an env flag. *Done when no unexplained xfails.*
 4. **Realtime on Rust.** `RealtimePathFilter` becomes a wrapper over the matcher (biggest speed win, guarded by the realtime parity tests).
 5. **Batch on Rust.** Rebuild `scan_files` on the matcher; point `indexing_coordinator`, `run.py`, `git_discovery`, `code_mapper` at it. Compare index results on real repos.
