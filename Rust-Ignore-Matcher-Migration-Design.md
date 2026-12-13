@@ -1,6 +1,6 @@
 # Rust Ignore-Matcher Migration — Design (ALGINF-5737)
 
-Status: **In progress** — Phases 1–3 implemented (Phase 1: PR [#583](https://github.com/chunkhound/chunkhound/pull/583); Phase 2: PR [#603](https://github.com/chunkhound/chunkhound/pull/603); Phase 3: PR [#646](https://github.com/chunkhound/chunkhound/pull/646))
+Status: **In progress** — Phases 1–4 implemented (Phase 1: PR [#583](https://github.com/chunkhound/chunkhound/pull/583); Phase 2: PR [#603](https://github.com/chunkhound/chunkhound/pull/603); Phase 3: PR [#646](https://github.com/chunkhound/chunkhound/pull/646); Phase 4: PR [#647](https://github.com/chunkhound/chunkhound/pull/647))
 
 ## Why
 
@@ -167,7 +167,7 @@ PR [#646](https://github.com/chunkhound/chunkhound/pull/646), branch `phase3-ign
 
 - **No Rust bug remained to fix.** With xfails ignored (`--runxfail`), the 12 remaining failures in `tests/ignore` are all Python-engine or pipeline bugs; the Rust matcher matches `git check-ignore` on every one. The matrix is at parity, so "fix Rust bugs until the matrix passes" had no work left at the matcher level.
 - **Cross-path consistency test** — `tests/ignore/test_cross_path_consistency.py` asserts the native `scan_files` walker and the matcher's `should_index` agree on every matrix layout, and that the matcher's two entry points (`should_index`, `matches`) never contradict each other. The two layouts where `scan_files` cannot yet agree (it is not rebuilt on the matcher until Phase 5) are strict, named xfails: `.git/info/exclude` in libgit2 mode and the non-repo root-only overlay in python mode.
-- **Dev-only shadow comparison** — `chunkhound/utils/ignore_shadow.py`. `compare_tree()` runs the Python engine and the native matcher over the same tree and reports every disagreement. Gated on `CHUNKHOUND_IGNORE_SHADOW`, and the gate is enforced (`compare_tree` raises while the flag is off). Nothing in production imports it; removed before Phase 4–5.
+- **Dev-only shadow comparison** — `chunkhound/utils/ignore_shadow.py`. `compare_tree()` runs the Python engine and the native matcher over the same tree and reports every disagreement. Gated on `CHUNKHOUND_IGNORE_SHADOW`, and the gate is enforced (`compare_tree` raises while the flag is off). Nothing in production imports it; removed with the Python engine in Phase 6.
 - **Documented exceptions** — the divergences where the Python engine is wrong are listed in `tests/ignore/_git_oracle.py`, each with the xfail that records it, with a CHANGELOG *Known Issues* note. `.chignore` is separated out as an **open design question**: the native matcher ignores it too, and git has no `.chignore` concept, so it is not a Python-engine bug and removing the Python engine would not fix it.
 
 **Verification:** `pytest tests/ignore` → 119 passed, 14 skipped, 14 xfailed, 0 failed; `tests/test_smoke.py` → 14 passed; `ruff check`, `ruff format --check` and `mypy` clean on touched files. `cargo test` was not run (no Rust toolchain in the reviewing environment); `matcher.rs` is unchanged.
@@ -176,18 +176,31 @@ PR [#646](https://github.com/chunkhound/chunkhound/pull/646), branch `phase3-ign
 
 **Done criterion:** *no unexplained xfails* — every remaining xfail names its concrete difference and the phase that closes it.
 
+## Phase 4 results (realtime path wired onto the matcher)
+
+PR [#647](https://github.com/chunkhound/chunkhound/pull/647), branch `phase4-realtime-rust-ignore` (merged to `main` 2026-12-13, `a5e8ffe`). The realtime path now builds the shared native `IgnoreMatcher` when a native backend is configured. Both the realtime path and the batch walk build their engine through `build_repo_aware_ignore_engine`, so one dispatch point covers both.
+
+- **Factory dispatch.** `build_repo_aware_ignore_engine` returns the native `RustIgnoreMatcher` for the native backend names via `native_backend_mode()` (`rust` → python mode, `rust-libgit2` → libgit2 mode). `RealtimePathFilter` already built its engine through this factory, so its `should_index` runs on the matcher for those backends with **no change to the filter itself**.
+- **No user-visible change.** The production names `python` / `libgit2` still build the Python engine in this phase, so the realtime switch stays inert in a released build until Phases 5–6 (batch/`scan_files` rebuild and engine deletion) land together — keeping the release rule that no release carries both implementations.
+- `tests/ignore/_backends.py`: `RUST_PIPELINE_SKIP_TESTS` now lists only the batch-pipeline tests whose discovery output Phase 5 changes; the pure-realtime `test_realtime_admission_of_core_excludes_files_per_backend` runs on the native backends. `tests/ignore/_git_oracle.build_backend_engine` builds every backend through the production factory, so the matrix exercises the dispatch.
+- New `tests/realtime/test_realtime_rust_matcher_wiring.py`: asserts the factory and `RealtimePathFilter` select the native matcher for the native backends (and the Python engine for the production names), and that realtime admission on the native backends agrees with the Python engine and with `git check-ignore`.
+
+**Verification:** `pytest tests/ignore tests/realtime tests/contracts/test_ignore_batch_realtime_consistency.py` → 254 passed, 60 skipped, 19 xfailed, 0 failed; `ruff check` clean on touched files; `mypy` introduces no new errors. CI: 25 checks passed, 2 skipped, 0 failed. **No Rust change** — `matcher.rs` and the built extension are untouched, so no rebuild was needed.
+
+**Not in this PR:** realtime and batch are still not the default engine (that is the Phase 5–6 switchover); `scan_files` is not rebuilt on the matcher.
+
 ## Plan (mergeable phases)
 
-Main stays green after each phase; users see no change until Phase 4/5.
+Main stays green after each phase; users see no change until the Phase 5–6 switchover flips the default engine.
 
 1. **Safety net (tests only, no Rust).** ✅ **Implemented** — PR [#583](https://github.com/chunkhound/chunkhound/pull/583), branch `phase1-ignore-contracts` (merged to `main` 2026-11-30). Extracted shared git-oracle helpers and added a `backend` fixture (python, libgit2; `rust` hook ready for Phase 2) in `tests/ignore/`. Parametrized the existing parity tests over it. Added the missing cases (character classes, `?`, `.git/info/exclude`, `.chignore`, tracked-but-ignored, config excludes, submodule, `core.excludesFile`, user-exclude subtrees). Added `tests/contracts/test_ignore_batch_realtime_consistency.py` for batch-vs-realtime agreement. Recorded the helper-test mapping in `tests/ignore/_git_oracle.py`'s header; no old helper tests deleted yet. Zero production code changed. Result: 80 passed, 3 skipped (git/pygit2/Windows-only preconditions), 12 `xfail(strict=True, raises=AssertionError)` — each names a real, documented disagreement and its code location (see below), not a silenced failure. Two independent read-only reviews done; second round verdict **SOUND**.
 2. **Rust matcher, unused.** ✅ **Implemented** — PR [#603](https://github.com/chunkhound/chunkhound/pull/603), branch `phase2-rust-ignore-main` (merged to `main` 2026-12-06). `IgnoreMatcher` module + PyO3 class + Rust unit tests, thin Python wrapper matching the `_IgnoreMatcher` Protocol. Added `rust` and `rust-libgit2` to the backend fixture; known divergences are explicit xfails. Dead at runtime. See Phase 2 results above.
 3. **Matrix parity.** ✅ **Implemented** — PR [#646](https://github.com/chunkhound/chunkhound/pull/646), branch `phase3-ignore-parity` (merged to `main` 2026-12-13). The matrix was already at parity (no Rust-matcher-level failures), so this phase added the `scan_files` ↔ `should_index` cross-path test, the dev-only shadow comparison behind `CHUNKHOUND_IGNORE_SHADOW`, and documented the remaining Python-bug exceptions (with `.chignore` recorded as an open design question, not a bug). *Done when no unexplained xfails* — now holds. See Phase 3 results above.
-4. **Realtime on Rust.** `RealtimePathFilter` becomes a wrapper over the matcher (biggest speed win, guarded by the realtime parity tests).
+4. **Realtime on Rust.** ✅ **Implemented** — PR [#647](https://github.com/chunkhound/chunkhound/pull/647), branch `phase4-realtime-rust-ignore` (merged to `main` 2026-12-13). `RealtimePathFilter` now builds the native matcher (through `build_repo_aware_ignore_engine`) when a native backend is configured — the biggest speed win, guarded by the realtime parity tests. The default `python` / `libgit2` stay on the Python engine until the Phase 5–6 switchover, so a released build still carries one implementation. See Phase 4 results above.
 5. **Batch on Rust.** Rebuild `scan_files` on the matcher; point `indexing_coordinator`, `run.py`, `git_discovery`, `code_mapper` at it. Compare index results on real repos.
 6. **Delete old code.** Remove `ignore_engine.py`, the `os.walk` fallback, helpers and their tests, plus any escape hatch and shadow hook; update `src/AGENTS.md` §4–5 and `CHANGELOG.md`; run the full suite, `make rust-check`, `cargo test`, ruff, mypy, and the ~100k-event benchmark.
 
-**Release strategy (decided: Option A):** merge phases 1–3 early (tests and dead code only, no user-visible change). Phases 4–6 (realtime switch, batch switch, deletion) land as one PR or stacked PRs released together, so no release carries both implementations. No config escape hatch; the shadow-comparison hook is dev-only and removed before the switchover merges. Option B (one-release escape hatch) was considered and rejected: it keeps two implementations alive and able to disagree.
+**Release strategy (decided: Option A):** phases 1–3 merged early (tests and dead code only, no user-visible change). Phase 4 (PR [#647](https://github.com/chunkhound/chunkhound/pull/647)) is merged too; because it keeps the default engine on Python, a released build still carries only one implementation. Phases 5–6 (batch switch and deletion) land as one PR or stacked PRs released together, so no release carries both implementations. No config escape hatch; the shadow-comparison hook is dev-only and removed with the Python engine in Phase 6. Option B (one-release escape hatch) was considered and rejected: it keeps two implementations alive and able to disagree.
 
 ## Open questions
 
