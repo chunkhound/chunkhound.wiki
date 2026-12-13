@@ -203,6 +203,28 @@ PR [#648](https://github.com/chunkhound/chunkhound/pull/648), branch `phase5-bat
 
 **Not in this PR:** `python` / `libgit2` still run the Python engine. The default flip and the deletion of `ignore_engine.py` and the legacy `scan_files` walk land together in Phase 6, so no release carries both implementations.
 
+## Pre-Phase-6 validation on a real repository (shadow run)
+
+Before Phase 6 removes the Python engine and the shadow hook, the dev-only shadow comparison was run on a large real repository, because the test matrix is finite and hand-built. Subject: a shallow clone of `kubernetes/kubernetes` (32,119 tracked files, 38,303 entries on disk, 76 `.gitignore` files nested to depth 8, negations, anchored / `**` / directory-only rules, 5 symlinks, `vendor/` carrying 76 ignore files). The native extension was built from `main` at `4b6af20`, the Phase 5 merge.
+
+Method: `compare_tree` for the per-path engine-vs-matcher decisions, plus an independent three-way comparison using `git check-ignore -q --no-index` as oracle — invoked the way `tests/ignore/_git_oracle.py::git_ignored` invokes it (one call per path, no trailing slash) and judged from each path's nearest containing repository root, so a nested repo's own rules govern its subtree.
+
+**A clean checkout is not a test.** On the untouched checkout both engines marked **0 of 38,303 paths ignored** — the repository's ignore rules all target build artifacts that a fresh clone does not contain — so the comparison was "keep" against "keep". The batch file lists agreed as well (32,067 on both sides), the 52-path gap being 47 tracked files under `build/` and `target/` (pruned by the `HEAVY_DIRS` skip list, equally for both engines) plus the 5 symlinks. The run was therefore repeated with the paths the repo's own ignore files describe materialised (15 files matching real rules) and a nested git repository added — kubernetes has none of its own — taking the tree to 38,339 entries.
+
+Results over those 38,339 entries (git ignores 28):
+
+| Backend | Python engine ignored | Native matcher ignored | git ignored |
+|---|---|---|---|
+| `python` | 28 | 28 | 28 |
+| `libgit2` | 29 | 28 | 28 |
+
+- **`python` mode: the two implementations agree on all 38,339 paths, and both match git** — 0 disagreements on every axis.
+- **`libgit2` mode: one disagreement** — the directory `third_party/nested_proj` is reported ignored by the Python engine and kept by the native matcher and by git. This is the recorded Python-bug exception (libgit2 reporting a submodule's inner directory as ignored), reproduced on demand by the synthetic nested repo; the new flow matches git on it.
+- **The end-to-end file lists are identical.** All four backends returned the same 32,071 files with 0 differences, and every materialised ignored file was dropped by all four; the nested repo's own files are kept by all four while its `build.log` and `obj/gen.o` are dropped.
+- The one `libgit2` divergence does **not** change the batch file list, because the batch fast path applies the engine as a file-level post-filter rather than pruning directory subtrees. It can still act on a directory verdict in the realtime path, which does prune on them, so it belongs on the realtime cases in Phase 6 rather than being dismissed.
+
+**Not covered by this subject:** kubernetes has no nested git repositories of its own and an empty `.git/info/exclude`, so nesting was exercised only by the synthetic repo and `.git/info/exclude` only by the existing matrix; `.chignore` remains the open design question. Harness note for anyone re-running this: `git check-ignore` must be called one path per call (or per line) with **no** trailing slash on directories — a batched `--stdin` call aborts on a symlinked directory (`rc 128`, "beyond a symbolic link") and returns a silently truncated result, which reads as agreement.
+
 ## Plan (mergeable phases)
 
 Main stays green after each phase; users see no change until the Phase 6 switchover flips the default engine.
@@ -212,7 +234,7 @@ Main stays green after each phase; users see no change until the Phase 6 switcho
 3. **Matrix parity.** ✅ **Implemented** — PR [#646](https://github.com/chunkhound/chunkhound/pull/646), branch `phase3-ignore-parity` (merged to `main` 2026-12-13). The matrix was already at parity (no Rust-matcher-level failures), so this phase added the `scan_files` ↔ `should_index` cross-path test, the dev-only shadow comparison behind `CHUNKHOUND_IGNORE_SHADOW`, and documented the remaining Python-bug exceptions (with `.chignore` recorded as an open design question, not a bug). *Done when no unexplained xfails* — now holds. See Phase 3 results above.
 4. **Realtime on Rust.** ✅ **Implemented** — PR [#647](https://github.com/chunkhound/chunkhound/pull/647), branch `phase4-realtime-rust-ignore` (merged to `main` 2026-12-13). `RealtimePathFilter` now builds the native matcher (through `build_repo_aware_ignore_engine`) when a native backend is configured — the biggest speed win, guarded by the realtime parity tests. The default `python` / `libgit2` stay on the Python engine until the Phase 5–6 switchover, so a released build still carries one implementation. See Phase 4 results above.
 5. **Batch on Rust.** ✅ **Implemented** — PR [#648](https://github.com/chunkhound/chunkhound/pull/648), branch `phase5-batch-on-rust` (merged to `main` 2026-12-13). `scan_files` is rebuilt on the native `IgnoreMatcher` and the batch walk (`file_patterns.walk_directory_tree`, `indexing_coordinator`, `run.py`) is wired onto it; `git_discovery` and `code_mapper` reach it through those two. The default `python` / `libgit2` still run the Python engine, so a released build carries one implementation until Phase 6. See Phase 5 results above.
-6. **Delete old code.** Remove `ignore_engine.py`, the `os.walk` fallback, helpers and their tests, plus any escape hatch and shadow hook; update `src/AGENTS.md` §4–5 and `CHANGELOG.md`; run the full suite, `make rust-check`, `cargo test`, ruff, mypy, and the ~100k-event benchmark.
+6. **Delete old code.** Remove `ignore_engine.py`, the `os.walk` fallback, helpers and their tests, plus any escape hatch and shadow hook; update `src/AGENTS.md` §4–5 and `CHANGELOG.md`; run the full suite, `make rust-check`, `cargo test`, ruff, mypy, and the ~100k-event benchmark. The pre-deletion real-repo shadow validation is already done (see the section above); the matrix plus that run are the evidence base for the deletion.
 
 **Release strategy (decided: Option A):** phases 1–3 merged early (tests and dead code only, no user-visible change). Phases 4 (PR [#647](https://github.com/chunkhound/chunkhound/pull/647)) and 5 (PR [#648](https://github.com/chunkhound/chunkhound/pull/648)) are merged too; because both keep the default engine on Python, a released build still carries only one implementation. Phase 6 (the default flip and the deletion) lands on its own or as stacked PRs released together, so no release carries both implementations. No config escape hatch; the shadow-comparison hook is dev-only and removed with the Python engine in Phase 6. Option B (one-release escape hatch) was considered and rejected: it keeps two implementations alive and able to disagree.
 
