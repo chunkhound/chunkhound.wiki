@@ -10,6 +10,7 @@ Welcome to the ChunkHound wiki — design documents, architecture specs, and dev
 - [Rust Ignore-Matcher Migration — Design (ALGINF-5737)](Rust-Ignore-Matcher-Migration-Design)
 - [Native cAST Chunking — Design (Phase 1)](Native-cAST-Chunking-Design)
 - [Continuous Alpha CI/CD — Design](Continuous-Alpha-CI-CD-Design)
+- [DB-Only Code Research — Design](DB-Only-Code-Research-Design)
 - [Hub Client Epic — overview, split plan and progress (PR #442)](Hub-Client-Epic)
 - [PI config](https://github.com/chunkhound/chunkhound/wiki/Pi-Model-Groups-sync-from-MinIO)
 
