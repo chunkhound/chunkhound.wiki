@@ -120,52 +120,78 @@ Imports live here too, as `kind='import'` rows carrying the statement text. One 
 
 **Index-size impact** (measured on this repository): text 14.4 MB, manifest ≈ 2–4 MB, against a 532 MB index already dominated by vectors — **under 4% growth at zero embedding cost.**
 
+## Reading the diagrams
+
+| Marker | Meaning |
+|---|---|
+| 🆕 **green** | **New block** — does not exist today |
+| ✏️ **amber** | **Changed block** — exists today, behaviour or contract changes |
+| ⬜ **grey** | **Unchanged** — no design change |
+| ❌ **red, dashed** | **Removed** — deleted by this design |
+
 ## Flow: indexing
 
 The handoff to the Python parse callback grows by two fields. The bytes returned are the ones the worker already read to parse, so there is no extra IO and the stored text is guaranteed to be exactly what produced the chunks.
 
 ```mermaid
 flowchart TD
-    A[Rust indexing entry] --> B[diff<br/>differ.rs]
-    B -->|changed files| C[parse thread]
-    C --> D[Python parse_batch_callback<br/>process pool, tree-sitter]
-    D -->|language, chunks,<br/>symbols, source_bytes,<br/>error, skip_reason| E[line_starts computed in Rust]
-    E --> F[embed<br/>rayon]
-    F --> G[write.rs]
-    G --> H[(files + 4 cols)]
-    G --> I[(chunks)]
-    G --> J[(file_contents)]
-    G --> K[(code_symbols)]
-    G --> L[(embeddings_dims)]
-    H --> M[compaction / HNSW]
+    X["Python IndexingCoordinator"]:::removed
+    A["Rust indexing entry"]:::changed
+    X -.->|replaced by| A
+    A --> B["diff — differ.rs"]:::same
+    B -->|changed files| C["parse thread"]:::same
+    C --> D["Python parse_batch_callback<br/>process pool · tree-sitter<br/>+ symbols<br/>+ source_bytes"]:::changed
+    D -->|language, chunks, symbols,<br/>source_bytes, error, skip_reason| E["line_starts computed in Rust<br/>no IPC"]:::new
+    E --> F["embed — rayon"]:::same
+    F --> G["write.rs<br/>one batch per file,<br/>same transaction as chunks"]:::changed
+    G --> H[("files<br/>+ byte_size<br/>+ line_count<br/>+ encoding<br/>+ blob_state")]:::changed
+    G --> I[("chunks")]:::same
+    G --> J[("file_contents<br/>content BLOB<br/>line_starts")]:::new
+    G --> K[("code_symbols<br/>extents · parents<br/>imports")]:::new
+    G --> L[("embeddings_dims")]:::same
+    H --> M["compaction / HNSW<br/>MUST rebuild the 2 new tables"]:::changed
     I --> M
     J --> M
     K --> M
     L --> M
+    classDef new fill:#d7f5dd,stroke:#1b7f3b,stroke-width:2px,color:#000
+    classDef changed fill:#fff3c4,stroke:#a87800,stroke-width:2px,color:#000
+    classDef same fill:#f4f4f4,stroke:#9e9e9e,stroke-width:1px,color:#000
+    classDef removed fill:#ffdcdc,stroke:#c62828,stroke-width:2px,stroke-dasharray:5 4,color:#000
 ```
 
 ASCII equivalent (renders everywhere):
 
 ```
 BEFORE
-  Python: IndexingCoordinator -> run_rust_pipeline
-  Rust:   diff -> parse thread -> Python parse_batch_callback (process pool)
-            <- (language, chunks, error, skip_reason)
-          -> embed (rayon) -> write.rs -> DuckDB { files, chunks, embeddings_<dims> }
-          -> HNSW / compaction
+  [DELETED] Python: IndexingCoordinator -> run_rust_pipeline
+  [UNCHANGED] Rust: diff -> parse thread -> Python parse_batch_callback (process pool)
+                    <- (language, chunks, error, skip_reason)
+  [UNCHANGED]     -> embed (rayon)
+  [CHANGED]       -> write.rs -> DuckDB { files, chunks, embeddings_<dims> }
+  [CHANGED]       -> HNSW / compaction
 
 AFTER
-  Rust entry (Python indexing flow deleted)
-          -> diff -> parse thread -> Python parse_batch_callback
-            <- (language, chunks, SYMBOLS, SOURCE_BYTES, error, skip_reason)
-          -> line_starts(source_bytes)            [Rust, no IPC]
-          -> embed (rayon)
-          -> write.rs  (one batch per file, same transaction as chunks)
-               DuckDB { files(+byte_size,line_count,encoding,blob_state),
-                        chunks,
-                        file_contents,     <- NEW
-                        code_symbols,      <- NEW
-                        embeddings_<dims> }
+  Rust entry                                     [CHANGED: Rust is now the entry point]
+    -> diff                                      [UNCHANGED]
+    -> parse thread                              [UNCHANGED]
+    -> Python parse_batch_callback               [CHANGED: also returns
+       <- (language, chunks, SYMBOLS,               symbols + source_bytes
+           SOURCE_BYTES, error, skip_reason)]
+    -> line_starts(source_bytes)   Rust, no IPC  [NEW]
+    -> embed (rayon)                             [UNCHANGED]
+    -> write.rs  1 batch/file, same txn          [CHANGED: also writes 2 new tables]
+         DuckDB
+           files          + byte_size, line_count, [CHANGED: 4 new columns]
+                            encoding, blob_state
+           chunks                                [UNCHANGED]
+           file_contents  content BLOB,          [NEW]
+                          line_starts
+           code_symbols   extents, parents,      [NEW]
+                          imports
+           embeddings_<dims>                     [UNCHANGED]
+    -> compaction / HNSW                         [CHANGED: must rebuild the 2 new tables
+                                                            or it silently drops them]
 ```
 
 ### Indexing notes
@@ -184,22 +210,26 @@ Retrieval does not change. Only the **evidence assembly** stage changes: it read
 
 ```mermaid
 flowchart TD
-    Q[query] --> R[UnifiedSearch<br/>semantic + regex<br/>UNCHANGED]
-    R --> S[chunks: file_path, lines, symbol]
-    S --> T[elbow filter / dedup<br/>UNCHANGED]
-    T --> U[SourceStore<br/>DB ONLY]
-    U --> V{file fits token budget?}
-    V -->|yes| W[whole file bytes]
-    V -->|no| X[resolve_symbol_extent<br/>code_symbols lookup]
-    X --> Y[line_starts -> byte slice]
-    W --> Z[synthesis]
+    Q["query"]:::same --> R["UnifiedSearch<br/>semantic + regex"]:::same
+    R --> S["chunks: path · lines · symbol"]:::same
+    S --> T["elbow filter / dedup"]:::same
+    T --> U["SourceStore<br/>DB only"]:::new
+    U --> V{"fits token budget?<br/>byte_size"}:::changed
+    V -->|yes| W["whole file bytes"]:::changed
+    V -->|no| X["resolve_symbol_extent<br/>code_symbols lookup"]:::new
+    X --> Y["line_starts → byte slice"]:::new
+    W --> Z["synthesis"]:::same
     Y --> Z
-    U --> AA[imports from<br/>code_symbols kind=import]
+    U --> AA["imports<br/>code_symbols kind=import"]:::changed
     AA --> Z
-    Z --> AB[answer + line-range citations]
-    T -.->|REMOVED| AC[Path.read_text<br/>get_base_directory]
-    T -.->|REMOVED| AD[expand_to_natural_boundaries<br/>indentation guessing]
-    T -.->|REMOVED| AE[ImportContextService<br/>tree-sitter at query time]
+    Z --> AB["answer + line-range citations"]:::same
+    T -.-> AC["Path.read_text<br/>get_base_directory"]:::removed
+    T -.-> AD["expand_to_natural_boundaries<br/>indentation guessing"]:::removed
+    T -.-> AE["ImportContextService<br/>tree-sitter at query time"]:::removed
+    classDef new fill:#d7f5dd,stroke:#1b7f3b,stroke-width:2px,color:#000
+    classDef changed fill:#fff3c4,stroke:#a87800,stroke-width:2px,color:#000
+    classDef same fill:#f4f4f4,stroke:#9e9e9e,stroke-width:1px,color:#000
+    classDef removed fill:#ffdcdc,stroke:#c62828,stroke-width:2px,stroke-dasharray:5 4,color:#000
 ```
 
 ASCII equivalent:
@@ -208,24 +238,30 @@ ASCII equivalent:
 BEFORE
   query -> UnifiedSearch -> chunks
         -> FileReader.resolve_source_text
-             transient store -> Path.read_text          <-- FILESYSTEM LEAK
-        -> chunk_range.expand_to_natural_boundaries     <-- guesses structure
-        -> ImportContextService -> tree-sitter re-parse <-- parser at query time
+             transient store -> Path.read_text          [DELETED]
+        -> chunk_range.expand_to_natural_boundaries     [DELETED]
+        -> ImportContextService -> tree-sitter re-parse [DELETED]
         -> synthesis -> answer + citations
 
 AFTER
-  query -> UnifiedSearch -> chunks                      (unchanged)
-        -> SourceStore  (DB only)
-             get_file_meta      -> byte_size, line_count, blob_state
-             get_file_bytes     -> revision-exact bytes
-             get_file_line_starts
-             get_file_symbols   -> extents + imports
+  query -> UnifiedSearch -> chunks                      [UNCHANGED]
+        -> elbow filter / dedup                         [UNCHANGED]
+        -> SourceStore  (DB only)                       [NEW]
+             get_file_meta      -> byte_size,
+                                   line_count, blob_state   [CHANGED: budget pre-check
+                                                             no longer stats the file]
+             get_file_bytes     -> revision-exact bytes      [CHANGED: was Path.read_text]
+             get_file_line_starts                            [NEW]
+             get_file_symbols   -> extents + imports         [NEW]
         -> FileReader
-             fits budget  -> whole file
-             too large    -> resolve_symbol_extent(chunk) -> line_starts slice
-        -> imports from code_symbols(kind='import')      (no parser)
-        -> synthesis -> answer + citations
-  (no Path, no get_base_directory, no tree-sitter)
+             fits budget -> whole file                   [CHANGED: source is the blob]
+             too large   -> resolve_symbol_extent(chunk)  [NEW: replaces the
+                            -> line_starts byte slice         indentation/brace
+                                                              guessing]
+        -> imports from code_symbols(kind='import')      [CHANGED: was tree-sitter
+                                                                   at query time]
+        -> synthesis -> answer + citations               [UNCHANGED]
+  (no Path, no get_base_directory, no tree-sitter)       [DELETED]
 ```
 
 ### Research notes
@@ -242,9 +278,20 @@ AFTER
 
 Semantic search needs no change, and this is deliberate: it already reads only the database.
 
+```mermaid
+flowchart LR
+    Q["query"]:::same --> E["embed query"]:::same
+    E --> H["HNSW over<br/>embeddings_dims"]:::same
+    H --> C["chunks.code<br/>returned as-is"]:::same
+    classDef same fill:#f4f4f4,stroke:#9e9e9e,stroke-width:1px,color:#000
+```
+
 ```
 query -> embed query -> HNSW over embeddings_<dims> -> chunks.code returned
+  [UNCHANGED]  [UNCHANGED]      [UNCHANGED]                  [UNCHANGED]
 ```
+
+**Every block in this flow is unchanged.** No new block, no changed block.
 
 - The `search` MCP tool returns `chunk.code` straight from `chunks`; nothing about it depends on the filesystem today.
 - `chunks` and `embeddings_<dims>` are untouched by this design — no re-embedding, no index rebuild, no change to ranking, reranking, or `page_size`/`offset` semantics.
