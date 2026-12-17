@@ -1,6 +1,13 @@
 # DB-Only Code Research — Design
 
-Status: **Draft** (design captured for review; no implementation started)
+> ## ⚠️ WORK IN PROGRESS — NOT READY FOR IMPLEMENTATION
+>
+> This page records an **in-progress design discussion**, not an approved
+> plan. Sections are still moving, the open questions below are unresolved,
+> and the failure-detection / testing / rollout plan is not written yet.
+> **Do not implement from this page.** Wait for an approved spec.
+
+Status: **Draft** — last updated 2026-12-16
 
 ## Why
 
@@ -51,6 +58,35 @@ Four columns on `files`, two new tables. `chunks` and the `embeddings_<dims>` ta
 | `line_count` | INTEGER | bounds-check every line range |
 | `encoding` | TEXT | `utf-8` / `utf-8-sig` / `utf-16` |
 | `blob_state` | TEXT | `complete` / `absent` — makes an incomplete index detectable instead of silent |
+
+### Why the source lives in its own table (not on `files`)
+
+It is technically possible to put `content` on `files` instead of adding a second table. It is not advisable, and the reason is **write amplification**, not query cost.
+
+DuckDB has no partial-row update: an `UPDATE` writes a new row version of the **whole row**. If `content` lived on `files`, every metadata-only touch would rewrite that file's source text. And `files` is touched constantly:
+
+| Path | What it does | Frequency |
+|---|---|---|
+| `write.rs:61,81` | `UPDATE files SET size, modified_time, content_hash, language, skip_reason, updated_at WHERE id` | every successful file write |
+| `write.rs:440,469` | `UPDATE files SET modified_time = NULL, content_hash = NULL WHERE id/path IN (...)` | every changed/deleted file |
+| `refresh_file_mtimes` (`rust_incremental_precheck.py:154`) | bulk `UPDATE files SET modified_time` for files **confirmed unchanged by hash** | every incremental run, for essentially every file |
+
+That third path is decisive. Its purpose is *"store the current mtime of files whose bytes were just confirmed unchanged by hash, so the next run does not hash them again."* It is a no-op-shaped run — and with the blob inlined, a no-op re-index of this repository would rewrite all 14.4 MB of source text. That cost scales with corpus size and is paid on runs that today write almost nothing.
+
+**What does not save it:** *"DuckDB is columnar, so scanning `files` will not read the blob."* True — but that is a **read** argument. Reads are already fine; writes are the problem.
+
+**Where the split line is drawn:** *columns the differ reads every run* vs *bytes that change only when the file changes*.
+
+- `byte_size`, `line_count`, `encoding`, `blob_state` → on **`files`**. Cheap metadata; the differ and the budget pre-check genuinely need it in the hot row.
+- `content` (BLOB), `line_starts`, `content_hash` → in **`file_contents`**. Written exactly once per parse, then untouched until the file changes.
+
+**Honest counterpoints:**
+
+- A file row *can* exist without a blob row. That is why `blob_state` exists — but with inlining, a `NULL content` would be equally detectable, so **atomicity is a wash, not a win** for the separate table.
+- It costs one extra lookup per file in research. `file_id` is already known from `chunks`, so it is a primary-key probe, not a join.
+- One fewer table would mean simpler compaction and cascade — and `compaction.rs` is already the highest-risk part of this change.
+- **LanceDB:** `files` is a fixed PyArrow schema with a `select ... from files` shim (`lancedb_provider.py:2459`) that parses the requested column list. Adding a BLOB to `files` would touch that translation path as well; a separate table leaves `files`'s schema untouched for every existing reader.
+
 
 ### `file_contents` — revision-exact source
 
@@ -220,6 +256,7 @@ query -> embed query -> HNSW over embeddings_<dims> -> chunks.code returned
 | Decision | Rationale |
 |---|---|
 | Store **raw bytes + `line_starts`** rather than decoded `TEXT` | Byte-exact reproduction; line ranges cannot drift on CRLF, BOM, or undecodable bytes. |
+| Source text in a separate **`file_contents`** table, not a column on `files` | DuckDB `UPDATE` rewrites the whole row version, so inlining the blob would rewrite every file's text on metadata-only updates — including `refresh_file_mtimes`, which runs for every unchanged file on every incremental run. Cheap columns (`byte_size`, `line_count`, `encoding`, `blob_state`) stay inline because the differ reads them hot. |
 | Store a **structural manifest** rather than re-deriving extents at query time | Re-derivation is indentation/brace guessing. In a distributed index nobody can cross-check a wrong guess against the parser. Record the fact once instead. |
 | Manifest and imports in one `code_symbols` table | One cascade, one migration, one query. |
 | Single path — **no filesystem fallback ever** | A dual path lets distributed-only bugs hide behind local files, and `content_hash` verification would require this storage anyway. |
