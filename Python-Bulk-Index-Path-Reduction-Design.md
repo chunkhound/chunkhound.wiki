@@ -230,11 +230,11 @@ Alongside it: `src/AGENTS.md` §"Feature flag & fallback layers" (L96-112) repla
 
 ## Plan (mergeable phases)
 
-**Phase 1 — Reduce the bulk path, retire the flag (this document).** ~660 lines deleted, ~40 added. Pure Python; no Rust or coordination change. Independent of Phase 2.
+**Phase 1 — Reduce the bulk path, retire the flag (this document).** Measured: **781 production lines deleted, 79 added, ~25 modified** (2 modules removed, 1 added). Pure Python; no Rust or coordination change. Independent of Phase 2.
 
 **Phase 2 — Rust accepts arbitrary DuckDB filenames.** `pipeline.rs` stops joining `chunks.db`; `lease.rs:215` and `install.rs:75` relax the DuckDB leaf-name check to "a file" (the existing `validate_shape` already enforces file-vs-dir per backend); `pipeline_bridge.run_rust_pipeline` passes the DB file path instead of its parent. Rust's internals are already filename-agnostic — `PipelineConfig.db_path` is consumed as a full path by `duckdb_backend/compaction.rs` (`.compact`, `.old`, `.swap_intent`, `Connection::open`), and Rust's own tests already use `t.duckdb` / `test.db`. Only the leaf-name checks and the `join` assume the canonical name.
 
-**Phase 3 — Shim removal.** With custom-filename DuckDB back on Rust, the Python bulk path is LanceDB-only, so `_cleanup_orphaned_files` + its two helpers (~230 lines) and the `DirectoryIndexingService` HNSW gating (~60 lines) can go — both are already no-ops for LanceDB.
+**Phase 3 — Shim removal.** With custom-filename DuckDB back on Rust, the Python bulk path is LanceDB-only, so `_cleanup_orphaned_files` + its two helpers (230 lines) and the `DirectoryIndexingService` HNSW gating (~62 lines) can go — total ~290 lines deleted — both are already no-ops for LanceDB.
 
 ## Open questions
 
