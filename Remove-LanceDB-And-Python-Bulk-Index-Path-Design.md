@@ -1,6 +1,6 @@
 # Remove LanceDB and the Python Bulk-Index Path — Design
 
-**Status:** Proposed — design approved, not implemented | **Date:** 2026-12-17 | **Supersedes:** [Python Bulk-Index Path Reduction — Design](Python-Bulk-Index-Path-Reduction-Design)
+**Status:** Approved — implementation plan written, not implemented | **Date:** 2026-12-17 | **Supersedes:** [Python Bulk-Index Path Reduction — Design](Python-Bulk-Index-Path-Reduction-Design)
 
 Deletes the LanceDB connector outright (no migration, no backward compatibility), then teaches the Rust pipeline to index any DuckDB filename, then deletes the Python bulk-index path entirely. Follow-up to [Unified Rust + PyO3 Indexing Pipeline Design](Unified-Rust-PyO3-Indexing-Pipeline-Design), whose rollout section lists "remove the feature flag — Rust pipeline is the only path" as its final step.
 
@@ -162,6 +162,8 @@ Rust's internals are **already filename-agnostic**: `PipelineConfig.db_path` is 
 
 This is a small diff with real risk: it touches lease identity, which also covers compaction swap, ownership and crash recovery. Gate it on `make rust-check` and `cargo test`.
 
+**The Rust and Python halves are one atomic change.** Today `run_rust_pipeline` is handed the *parent directory* (`rust_pipeline_runner.py:328` does `Path(str(db.db_path)).parent`) and Rust appends `chunks.db`. Dropping the `join` without simultaneously handing Rust the file path would make it open a directory as a database file and break the default layout. Both sides land in the same commit, verified by a contract test asserting `process_result["pipeline"] == "rust"` for `--db foo.duckdb`. The relaxation is scoped by a new `Backend::accepts_leaf`: DuckDB accepts any file leaf; the LanceDB directory rule (dead after Phase A, see *Carried gaps*) is left untouched.
+
 ## Phase C — Delete the Python bulk-index path
 
 ### Deleted
@@ -180,7 +182,14 @@ This is a small diff with real risk: it touches lease identity, which also cover
 ### Added
 
 - `services/parsed_file_result.py` (~15) — `ParsedFileResult` moves out of `batch_processor.py`; `_store_parsed_results` keeps its contract for the realtime writer.
-- A ~25-line single-file parse adapter so `process_file` calls `pipeline_bridge.parse_file_callback` — the same primitive the Rust parse thread uses.
+- `parse_pool_config_from_config()` in `pipeline_bridge` — the single reader of the indexing knobs (`per_file_timeout_seconds`, `per_file_timeout_min_size_kb`, `detect_embedded_sql`, `config_file_size_threshold_kb`, `index_unknown_files`, pool size) shared by `run_rust_pipeline` and the realtime writer, so the two cannot drift.
+- `IndexingCoordinator._parse_files()` / `_build_parsed_file_result()` (~45) so `process_file` parses through `pipeline_bridge._parse_one_file` — the primitive the Rust parse thread uses.
+
+### Ordering and the one parity trap
+
+Realtime must move onto the shared parser **before** `batch_processor` is deleted; otherwise there is a commit in which `process_file`'s parse implementation no longer exists.
+
+Moving it changes the timeout wording. `_parse_one_file` reports `parse timed out after {N}s`, but the Python path's classifier and the CLI's timeout-exclusion prompt key on the `timeout` token, and the DB stores it as `skip_reason`. The adapter must remap it to `status="skipped"`, `error="timeout"`, or realtime timeouts silently become parse errors. Skip rows must also carry the **detected** language, since `parse_file_callback` returns an empty language string for `large_config_file` while the old bulk path recorded the detected one.
 
 ### What survives, and why
 
@@ -263,12 +272,25 @@ Realtime (unchanged until Phase D):
 
 **Edited (drop `monkeypatch.setenv("CHUNKHOUND_USE_RUST", ...)`, assertions unchanged):** `tests/cli/test_retired_mp_setting.py`, `tests/contracts/{pipeline_harness,test_harness_self_consistent,test_orphan_cleanup_rust_parity,test_parse_pool_broken_worker,test_reopen_after_close,test_rust_index_unknown_files,test_rust_skipped_filtered,test_rust_startup_reader_access}.py`, `tests/integration/{test_directory_indexing_hnsw,test_root_file_discovery_defaults}.py`, `tests/unit/test_rust_error_classification.py`.
 
-**Rewritten (they monkeypatch `_process_files_in_batches`, which no longer exists):** `tests/integration/{test_duckdb_skip_unchanged,test_directory_service_root_indexing}.py`, `tests/unit/{test_checksum_verify_flow,test_reindexing_workflow}.py`.
+**Rewritten (they monkeypatch `_process_files_in_batches`, which no longer exists):** `tests/integration/{test_duckdb_skip_unchanged,test_directory_service_root_indexing}.py`, `tests/unit/test_checksum_verify_flow.py` — repointed at `run_rust_indexing_phase`, which `process_directory` imports locally, so module-attribute patching works and the fakes must return a `RustPhaseResult`.
+
+**Partly deleted:** `tests/unit/test_reindexing_workflow.py` has 8 tests; the 6 whose subject is `_cleanup_orphaned_files` go, and the 2 covering row scoping and HNSW index identity stay. The Rust-side cleanup equivalent already exists as `tests/contracts/test_orphan_cleanup_rust_parity.py`.
 
 **New coverage — external contracts only:** custom-filename DuckDB (`--db foo.duckdb`) indexes end to end through Rust; realtime still stores a single file; the four skip tokens survive.
 
 **Gates:** `uv run pytest tests/test_smoke.py -v -n auto`, then `uv run pytest tests/ -v`; `make lint`; `uv run mypy chunkhound`; for Phase B, `make rust-check` and `cargo test`.
 
+## Carried gaps
+
+Deliberate leftovers, recorded so they are not rediscovered as surprises:
+
+- **`Backend::LanceDb` stays in the Rust lease** after Phase A, because Phase A touches no Rust. It becomes dead code and wants a later Rust-only sweep — putting it in Phase A would mix Rust edits into a Python change.
+- **`supports_embedding_sql_queries` stays** in the `DatabaseProvider` interface. With one provider it is constant `True`; collapsing it touches `embedding_service.py` in two places and belongs with Phase D, when the last Python-side writer goes, rather than being churned twice.
+
 ## Open questions
 
-None outstanding. The release vehicle is settled (7.0.0) and both previously open questions are decided above.
+None outstanding. The release vehicle is settled (7.0.0); both earlier questions (the `provider` field, and the dependency set) are decided above.
+
+## Implementation status
+
+A task-level implementation plan exists as a local artifact under `docs/superpowers/plans/` (that directory is gitignored, so it is not linked here): 12 tasks across three ordered parts — A1-A6, B1, C1-C5 — each ending with a green suite and its own verification gate.
