@@ -1,5 +1,7 @@
 # Python Bulk-Index Path Reduction — Design (retire `CHUNKHOUND_USE_RUST`)
 
+> **Superseded.** LanceDB is being removed outright, so the Python bulk path is deleted rather than reduced. See [Remove LanceDB and the Python Bulk-Index Path — Design](Remove-LanceDB-And-Python-Bulk-Index-Path-Design). The analysis below is retained for the reasoning only; its plan is cancelled.
+
 **Status:** Proposed — design approved, not implemented | **Date:** 2026-12-17 | **Follow-up to:** [Unified Rust + PyO3 Indexing Pipeline Design](Unified-Rust-PyO3-Indexing-Pipeline-Design) (its rollout section lists "remove the feature flag — Rust pipeline is the only path" as the final step)
 
 Reduces the Python bulk-index pipeline to a thin orchestration over primitives that already exist, deletes the duplicated parse machinery, and retires the `CHUNKHOUND_USE_RUST` environment variable. It does **not** delete the Python bulk path itself — see [Why the fallback cannot be deleted outright](#why-the-fallback-cannot-be-deleted-outright).
