@@ -119,7 +119,7 @@ The message:
 
 ```
 Unsupported database provider 'lancedb'.
-ChunkHound 7.0.0 supports only DuckDB. LanceDB support was removed.
+ChunkHound supports only DuckDB. LanceDB support was removed.
 Delete the existing .lancedb index directory and re-index with DuckDB.
 ```
 
@@ -295,7 +295,7 @@ Found while verifying the Phase A worklist against the tree (ChunkHound MCP rege
 
 **Resolved contradiction.** The Phase A coupling list originally said the `supports_embedding_sql_queries` seam "goes too," while *Carried gaps* said it stays for Phase D. The tree and the plan agree with *Carried gaps*: the seam is left in place and only its LanceDB prose is swept. The coupling bullet above now points there.
 
-**Plan bookkeeping.** The task-level plan's line references predate the current tree (`database_config.py` env knobs are at 261-266, the read-only guard at `config.py:888-895`, the `DB_READONLY_NON_DUCKDB` member at line 57), and the new `UnsupportedDatabaseError` hardcodes `ChunkHound 7.0.0` in code while the version is dynamic via hatch-vcs — that string will silently age after 7.0.0. Tracked, not yet decided.
+**Plan bookkeeping.** The task-level plan's line references predate the current tree (`database_config.py` env knobs are at 261-266, the read-only guard at `config.py:888-895`, the `DB_READONLY_NON_DUCKDB` member at line 57). **Resolved:** the `UnsupportedDatabaseError` message carries no version number, so it cannot drift from the dynamic hatch-vcs version. The line references remain tracked, not yet decided.
 
 ## Carried gaps
 
