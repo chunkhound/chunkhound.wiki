@@ -198,7 +198,7 @@ Realtime (unchanged, no flag):
 |---|---|
 | Reduce the Python bulk path instead of deleting it | LanceDB and non-`chunks.db` DuckDB have no Rust implementation; deleting would drop both |
 | Reuse `parse_batch_callback` rather than keeping `batch_processor` | One parse contract; deletes the NUL/config/timeout logic that already exists on the Rust side |
-| Keep `_cleanup_orphaned_files` and HNSW gating | Live for custom-filename DuckDB; harmless no-ops for LanceDB. They shrink in Phase 2, not here |
+| Keep `_cleanup_orphaned_files` and HNSW gating in Phase 1 | Both are live for custom-filename DuckDB; harmless no-ops for LanceDB. They are revisited in Phase 3, not here |
 | Retire `CHUNKHOUND_USE_RUST` rather than keep it as a knob | The remaining Python path is a capability fallback, not a user preference. The flag's stated default is already "Rust, not an open question" |
 | Phase 2 (Rust arbitrary filenames) lands separately | Touches lease identity; needs `make rust-check` + `cargo test` as its own gate |
 | Remap the timeout token in the adapter | Preserves `skipped_due_to_timeout` accounting, `skip_reason` rows and the CLI prompt |
@@ -234,10 +234,19 @@ Alongside it: `src/AGENTS.md` §"Feature flag & fallback layers" (L96-112) repla
 
 **Phase 2 — Rust accepts arbitrary DuckDB filenames.** `pipeline.rs` stops joining `chunks.db`; `lease.rs:215` and `install.rs:75` relax the DuckDB leaf-name check to "a file" (the existing `validate_shape` already enforces file-vs-dir per backend); `pipeline_bridge.run_rust_pipeline` passes the DB file path instead of its parent. Rust's internals are already filename-agnostic — `PipelineConfig.db_path` is consumed as a full path by `duckdb_backend/compaction.rs` (`.compact`, `.old`, `.swap_intent`, `Connection::open`), and Rust's own tests already use `t.duckdb` / `test.db`. Only the leaf-name checks and the `join` assume the canonical name.
 
-**Phase 3 — Shim removal.** With custom-filename DuckDB back on Rust, the Python bulk path is LanceDB-only, so `_cleanup_orphaned_files` + its two helpers (230 lines) and the `DirectoryIndexingService` HNSW gating (~62 lines) can go — total ~290 lines deleted — both are already no-ops for LanceDB.
+**Phase 3 — Remove the residual Python-path gating (two alternatives, pick one).** Once Phase 2 lands, the Python bulk path is LanceDB-only. Two code blocks then have no live consumer except LanceDB, where they are already no-ops: orphan cleanup (`_cleanup_orphaned_files` + `_build_cleanup_path_filter` + `_classify_cleanup_candidate`, 230 lines, `indexing_coordinator.py:3399-3629`) and the HNSW drop/rebuild gating (`_drop_hnsw_indexes` / `_ensure_hnsw_indexes`, ~62 lines, `directory_indexing_service.py:198-256`).
+
+Which of the two blocks survives depends on the LanceDB orphan-cleanup decision below, and the alternatives are mutually exclusive:
+
+- **3a — Delete both blocks (~292 lines).** Orphan cleanup disappears entirely. LanceDB never cleans orphaned rows; the leak becomes a documented limitation rather than a silent bug. Largest deletion, and it forecloses fixing the adapter later without re-adding the code.
+- **3b — Fix the LanceDB adapter, delete only the HNSW gating (~62 lines).** Extend `LanceDBProvider.execute_query` to serve `SELECT id, path ...`, which makes `_cleanup_orphaned_files` genuinely live for LanceDB and fixes the leak. Smaller deletion, correct behavior, and the cleanup code stops being dead weight.
+
+3b is the recommended default: it removes only gating that is provably a no-op and converts a silent bug into working code, where 3a trades a real fix for ~230 more deleted lines.
+
+> **Naming note:** an earlier revision of this page called Phase 3 "shim removal". That was wrong — these blocks are not compatibility shims, they are real functionality whose only remaining consumer is the custom-filename-DuckDB configuration that Phase 2 moves onto Rust.
 
 ## Open questions
 
 - **Is removing `max_concurrent_timeouts` truly safe?** The argument is that `_leased_parse_pool` runs one file per worker, so concurrency equals `parse_thread_pool_size` rather than `workers × children`. Unmeasured; validate with the large-file timeout fixture before shipping Phase 1.
-- **LanceDB orphan cleanup is a silent no-op today.** `LanceDBProvider.execute_query` whitelists only the change-detection query and returns `[]` for `SELECT id, path ...`, so `_cleanup_orphaned_files` reports "Cleaned up 0" and deleted files leak `files` rows. Pre-existing; Phase 3 would make it permanent for LanceDB. Decide whether to fix the adapter, port cleanup into the native diff, or document the limitation.
+- **LanceDB orphan cleanup is a silent no-op today.** `LanceDBProvider.execute_query` whitelists only the change-detection query and returns `[]` for `SELECT id, path ...`, so `_cleanup_orphaned_files` reports "Cleaned up 0" and deleted files leak `files` rows. Pre-existing. This is the fork that selects [3a vs. 3b](#plan-mergeable-phases): fix the adapter (3b, leak fixed) or delete the cleanup code (3a, leak documented). Note that porting cleanup into the Rust diff does not help — the Rust pipeline has no LanceDB backend.
 - **Should realtime indexing move to Rust?** It is the last unconditional Python writer (path B). Requires a single-file Rust entry point; the per-file connection release/reconnect cost is the open question.
