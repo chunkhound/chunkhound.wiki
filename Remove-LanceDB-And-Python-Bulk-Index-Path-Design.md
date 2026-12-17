@@ -93,10 +93,10 @@ Order is **A → B → C**. A first is deliberate: it removes the only provider 
 
 Only **11 production files** reference LanceDB outside the provider (37 lines). An earlier scan reporting 29 files was wrong — `lance` matched `balanced`.
 
-- `core/config/database_config.py` — `provider: Literal["duckdb", "lancedb"]`, `lancedb_index_type`, `lancedb_optimize_fragment_threshold`, the `.lancedb` path-layout branch, CLI `choices`
+- `core/config/database_config.py` — `lancedb_index_type`, `lancedb_optimize_fragment_threshold`, the `.lancedb` path-layout branch (lines 192-198, unreachable once `provider` can only be `duckdb`), the `--database-provider` argument (line 221) and its override (302-303)
 - `registry/__init__.py:540-541` — provider factory branch
 - `database_factory.py:70-77` — `.lancedb` suffix detection
-- `mcp_server/common.py:416` — `--database-provider` `choices`
+- `mcp_server/common.py:416` — `--database-provider` argument
 - `core/config/config.py:875-880` — the "MCP requires duckdb" validation error becomes unreachable
 - `api/cli/utils/database.py:29` — `config.database.provider == "duckdb"` guard
 - `interfaces/database_provider.py` + `providers/database/duckdb_provider.py:361` — the `supports_embedding_sql_queries` seam, which existed only to give LanceDB a non-SQL path; with one backend both implementations return `True`, so the seam and its two branches in `services/embedding_service.py:812,964` go too
@@ -106,7 +106,20 @@ Only **11 production files** reference LanceDB outside the provider (37 lines). 
 
 ### Dependencies
 
-`lancedb>=0.25.3`, `pylance>=0.31.0`, `pyarrow>=23.0.0,<24.0.0` are used **only** by the LanceDB provider — verified: no other importer of `import lancedb`, `from lancedb`, `pylance`, or `pyarrow` anywhere in `chunkhound/` or `scripts/`. All three leave `pyproject.toml`, `requirements.txt`, and the lock file.
+Four direct dependencies exist only for LanceDB — verified by import search across `chunkhound/`, `scripts/`, and `tests/`:
+
+| Dependency | Only consumer |
+|---|---|
+| `lancedb>=0.25.3` | `lancedb_provider.py` |
+| `pylance>=0.31.0` | (nothing imports it directly — pulled in by `lancedb`) |
+| `pyarrow>=23.0.0,<24.0.0` | `lancedb_provider.py` (`import pyarrow as pa`, `pyarrow.compute`), one LanceDB test, the probe script |
+| `pandas>=2.3.0` | `lancedb_provider.py` (`import pandas as pd`, `.to_pandas()`). The `import.*pandas` hits in `mcp_server/tools.py` are example strings in a docstring |
+
+All four leave `pyproject.toml`, the hand-maintained `requirements.txt`, and `uv.lock`.
+
+**The Windows workaround dies with the pin.** The `pyarrow<24.0.0` pin and its comment exist solely because importing `pyarrow.dataset` through lancedb crashes on Windows CI; the comment cites `win-3.14-CI.txt`, which is not in the repository (already a dangling reference). Nothing in `.github/`, the `Makefile`, or `scripts/` pins or installs these packages, so removing them retires the workaround outright.
+
+**`numpy` stays** — `providers/database/duckdb/connection_manager.py:17-23` preloads `numpy.core.multiarray` as a DuckDB workaround, and `api/cli/commands/{daemon,mcp}.py` import-guard it. Do not sweep it up with the LanceDB dependencies.
 
 ### Docs
 
@@ -197,6 +210,9 @@ Realtime (unchanged until Phase D):
 | Delete the Python bulk path instead of reducing it | With LanceDB gone and Phase B landed, it has no remaining consumer — the previous "reduce" plan refactored code it would then delete |
 | A before B before C | A removes the only `supports_rust_pipeline == False` provider, so C needs no capability reasoning and touches a smaller tree |
 | Keep `SerialDatabaseProvider` | It is `DuckDBProvider`'s base class; removing LanceDB removes one subclass, not the ABC |
+| Keep `DatabaseConfig.provider`, narrowed to `Literal["duckdb"]` | Pydantic ignores unknown keys, so *deleting* the field would silently ignore a stale `"provider": "lancedb"` and quietly index into DuckDB — the user would think their old index still applies. A one-value literal turns it into a startup error naming LanceDB and the fix. This is a guardrail, not backward compatibility: nothing old keeps working |
+| Delete the `--database-provider` CLI flag | It has one legal value left, so it is not a choice. Old scripts fail with argparse's "unrecognized arguments", which is unambiguous |
+| Drop `pyarrow` and `pandas` with the provider | Every importer is LanceDB-only; the `pyarrow<24` Windows pin exists only to keep lancedb importable, so it goes too |
 | Phase D (realtime) separate | Its blocker is per-file DB ownership, an open design question unrelated to A–C |
 
 ## Risks
@@ -208,7 +224,8 @@ Realtime (unchanged until Phase D):
 
 ## Breaking changes
 
-- **LanceDB is gone.** `provider: "lancedb"`, `--database-provider lancedb`, `CHUNKHOUND_DATABASE__PROVIDER=lancedb`, `lancedb_index_type`, and `lancedb_optimize_fragment_threshold` all become invalid. Existing `.lancedb` directories are orphaned and unreadable; the fix is a re-index on DuckDB, and the CHANGELOG must say so plainly, including the re-embedding cost.
+- **LanceDB is gone.** `lancedb_index_type` and `lancedb_optimize_fragment_threshold` are removed; `provider: "lancedb"` and `CHUNKHOUND_DATABASE__PROVIDER=lancedb` fail validation with an explicit message naming LanceDB, that it was removed, and that a re-index on DuckDB is required. The `--database-provider` flag is deleted outright. Existing `.lancedb` directories are orphaned and unreadable; the CHANGELOG must say so plainly, including the re-embedding cost.
+- **`pyarrow`, `pandas`, `pylance`, `lancedb` disappear from the install.** The Windows `pyarrow<24` pin and its `win-3.14-CI.txt` reference go with them.
 - **`CHUNKHOUND_USE_RUST` stops being honoured** (documented only in `CHANGELOG.md`; no CLI flag, no site docs).
 - Doc updates: `src/AGENTS.md` §"Feature flag & fallback layers" (L96-112) replaces the flag paragraph with "Rust is the only bulk-index path"; `scripts/bench_pipeline.py` loses its `--python-only` / `_BACKENDS` switch.
 
@@ -228,6 +245,4 @@ Realtime (unchanged until Phase D):
 
 ## Open questions
 
-- **Where does the LanceDB removal land in the release plan?** It is a breaking change to a documented config surface; a minor version with a breaking note, or a major bump?
-- **Does removing `pyarrow` retire the Windows CI workaround?** `pyproject.toml` pins `pyarrow<24` because of an Access Violation importing `pyarrow.dataset` via lancedb. If nothing else needs pyarrow, that pin and its `win-3.14-CI.txt` reference can go with it — but verify against the CI config first.
-- **`provider` field: delete or keep?** With one backend left, `DatabaseConfig.provider` is a constant. Deleting it is cleaner but touches `config.py:875`, `api/cli/utils/database.py:29`, and `registry:526`; keeping it as `Literal["duckdb"]` preserves a one-word diff for a future backend. Phase A must pick one explicitly.
+- **Where does the LanceDB removal land in the release plan?** It is a breaking change to a documented config surface (and now also a dependency removal). A minor version with a breaking note, or a major bump?
