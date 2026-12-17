@@ -46,6 +46,17 @@ Four seams leak source today; each gets exactly one replacement:
 
 **Scope of the change:** the **Rust indexing flow only**. The Python indexing flow is deleted before this work starts; Rust owns diff, scheduling, embedding, and all writes. Parsing stays in Python (see [Decisions](#decisions)).
 
+## Security consequence
+
+This design changes what the database *is*, not just what it stores: after this change an index contains the repository's source text.
+
+For local, single-machine use that is equivalent to having the repo on disk. For the **distributed/shared** driver it is a new exposure worth stating explicitly in the spec and in user documentation:
+
+- Anyone who obtains the `.db` obtains the source it was built from.
+- Skipped files (binary, unknown language, oversized config) are not stored — `blob_state='absent'` — so the usual exclusion rules still bound what lands in the index.
+- Secrets committed in ordinary source *are* stored, exactly as they are in git history today.
+- Redaction, access control, and per-tenant index scoping are out of scope for this design, but this design is the point at which they become meaningful.
+
 ## Data model
 
 Four columns on `files`, two new tables. `chunks` and the `embeddings_<dims>` tables are **not modified**, so no re-embedding is involved.
@@ -204,6 +215,19 @@ AFTER
 - **Compaction is the highest-risk item.** `run_attach_copy_compaction` (`compaction.rs`) rebuilds the database by attach-copy; any table not explicitly added there is **silently destroyed on the next compaction**. The new tables must land together with their DDL and be covered by compaction tests from day one.
 - **Mandatory re-index:** `INDEX_FORMAT_VERSION 1 → 2` in `src/db/duckdb_backend/format.rs` and `chunkhound/core/index_format.py` (a contract test pins them equal). Old indexes then fail with the existing message: *"Unsupported index format; upgrade ChunkHound or rebuild"*.
 
+### What the format bump costs
+
+Refusing a v1 database means the rebuild starts empty, so every chunk is re-embedded. This is a real cost and it is **accepted**, not engineered away, because it is bounded:
+
+- **One-time, per format bump** — not per release. The bump lands only when the on-disk format changes incompatibly.
+- **Bounded within a format version** — normal re-runs and ordinary upgrades are cheap. The differ (`differ.rs`) classifies files by size/mtime/hash and only changed files reach the parse thread, so unchanged files are never parsed or re-embedded.
+- **Once per index, not per machine** — ten repositories with ten indexes means ten rebuilds at that moment.
+- **CI caches miss once** — a pipeline caching `.chunkhound` re-embeds on the first run after the bump, then returns to normal.
+- **Paid by the builder, not the consumer** — for the distributed-index driver this is the key property: the index is built (and paid for) once, then downloaded by any number of consumers at no embedding cost.
+- **Orthogonal to model changes** — switching embedding provider or dims re-embeds regardless.
+
+What we deliberately did **not** build: a migration or vector-reuse path. It would remove the one-time hit at the cost of a second, permanent code path between index formats.
+
 ## Flow: code research
 
 Retrieval does not change. Only the **evidence assembly** stage changes: it reads the DB instead of the filesystem, and looks up symbol extents instead of re-deriving them.
@@ -311,6 +335,7 @@ query -> embed query -> HNSW over embeddings_<dims> -> chunks.code returned
 | Manifest/bytes produced by the **Python parse callback** for now | Parsing is still tree-sitter-in-Python (`parse_batch_callback`, process pool). The manifest shape is identical when the parser ports to Rust, so that becomes an internal swap with no schema change. |
 | Python database **reader stays** for now | Research and search are Python. `SourceStore` is the seam; a later Rust reader swaps it. |
 | **Mandatory re-index**, no migration path | Bytes cannot be back-filled from an index that never stored them. Bumping `INDEX_FORMAT_VERSION` reuses an existing, tested refusal path. |
+| The one-time re-embedding hit of the format bump is **accepted**, with no vector-reuse tool | The cost lands once per index on the builder, and only when the format changes — never on downloads. Within a format version the differ skips unchanged files, so ordinary upgrades re-embed nothing. A reuse tool would remove that one-time hit at the cost of a permanent second code path between formats. |
 | Git-history research **out of scope** | Its storage is bounded by history size, not repo size; it needs its own retention policy. |
 
 ## Risks
@@ -326,8 +351,21 @@ query -> embed query -> HNSW over embeddings_<dims> -> chunks.code returned
 
 ## Open questions
 
-1. **Where the manifest is computed** — currently the Python parse callback (option C), with a later port to Rust. Confirm the manifest contract is owned by the parser layer, not the storage layer.
-2. **Schema authority inversion** — once Rust is the only writer, `chunkhound/providers/database/duckdb/schema_constants.py` stops being the canonical schema and becomes a stale mirror. Demote it to read-only, or delete it and invert `tests/contracts/test_schema_parity.py`?
-3. **Untested languages** — what is the minimum guarantee when a language's parser yields no manifest? Proposed: store bytes, empty manifest, and let research fall back to whole-file context only (never to guessing).
+### Resolved during design discussion
+
+| Question | Resolution |
+|---|---|
+| Where the manifest is computed | The Python parse callback for now — parsing is still tree-sitter-in-Python behind `parse_batch_callback`. Porting to Rust later produces the same manifest shape, so it is an internal swap with no schema change. **The parser layer owns the manifest; storage persists it unchanged.** |
+| Cost of the mandatory re-index | Accepted. The re-embedding hit is one-time and only on a format bump — see [What the format bump costs](#what-the-format-bump-costs). |
+
+### Still open
+
+1. **Schema authority inversion** — once Rust is the only writer, `chunkhound/providers/database/duckdb/schema_constants.py` stops being the canonical schema and becomes a stale mirror. Demote it to read-only, or delete it and invert `tests/contracts/test_schema_parity.py`?
+2. **Languages with no manifest** — what is the minimum guarantee when a language's parser yields no extents? Proposed: store bytes, empty manifest, and fall back to whole-file context only (never to guessing). Needs a per-language inventory of which parsers can produce extents and imports.
+3. **Decode rule** — today `read_text(errors="ignore")` silently drops undecodable bytes. Storing raw bytes is lossless, but decoding for token estimation and synthesis must pick one rule: `ignore` (matches today's token counts) or `surrogateescape` (lossless, different counts on non-UTF-8 files). Also needs a definition of what `encoding` means for BOM and UTF-16 files.
 4. **Files with no chunks** — store bytes for every indexed file, or only for files that produced chunks? Storing all is cheap and makes the DB self-sufficient for future features.
-5. **Failure detection and tests** — the detailed plan for failure modes, contract tests, and rollout is still to be written (section 5 of the design).
+5. **`vector_source='both'`** — it merges historical diff chunks with DB chunks. Git history is out of scope, but the "current" side now comes from the blob, so the two revisions must stay distinctly labelled or synthesis can conflate them.
+6. **Incremental write path** — "covered by construction" is currently asserted, not verified. Confirm the watchman/realtime path writes blob + symbols through the same Rust write function as batch indexing.
+7. **Blob lifecycle transitions** — a file that parsed successfully and later becomes skipped (e.g. grows past the size limit) must drop its stale blob, or research can cite content that is no longer indexed.
+8. **`files` additive-only guarantee** — read paths using `SELECT *` must tolerate the four new columns, including the LanceDB `from files` shim (`lancedb_provider.py:2459`).
+9. **Failure detection, tests, rollout** — the detailed plan for failure modes, contract tests, and rollout is still to be written (section 5 of the design).
