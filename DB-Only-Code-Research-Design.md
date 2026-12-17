@@ -110,6 +110,27 @@ content_hash TEXT NOT NULL        -- must equal files.content_hash
 
 Bytes plus a line-offset index, rather than a decoded `TEXT` column, is what makes literal reproduction honest: line *N* maps to a byte range deterministically, so a slice cannot drift on `\r\n`, BOMs, or undecodable bytes — the three things a fresh disk read gets to decide differently today. The denormalised `content_hash` makes a mismatch against `files` detectable as corruption.
 
+#### Decoding rule
+
+Storing bytes defers the bytes→text decision to read time, so it has to be pinned:
+
+> **Research decodes with the same codec the parser used at index time.**
+
+That is what keeps `chunks.code` — written during indexing — in agreement with the text research reads from the blob. A mismatch (e.g. indexing with `utf-8` which keeps a BOM, research with `utf-8-sig` which strips it) would make line 1 differ from the chunk that was embedded and cited. `encoding` is therefore a **recorded fact**, never a guess made at query time.
+
+| Rule | `café` in Latin-1 (`63 61 66 E9`) | Verdict |
+|---|---|---|
+| strict | raises | unusable |
+| `ignore` | `"caf"` | today's behaviour — silently deletes bytes |
+| `replace` | `"caf�"` | **chosen** — honest, API-safe |
+| `surrogateescape` | `"caf\udce9"` | lossless in memory, but a lone surrogate cannot be encoded back to UTF-8, so the LLM request fails |
+
+- **Decide once:** bytes are stored raw; `encoding` records the codec the parser used; decoding for prompts uses `errors="replace"`; never `ignore`, never `surrogateescape`.
+- **Line numbers are not at risk.** `line_starts` splits at `\n` on the *bytes*, before any decoding, so line N → byte range → slice is exact under every rule. The rule only decides what appears *inside* a line, and only for files that are not valid UTF-8.
+- **Blast radius is a corner case.** For valid UTF-8 — effectively all source — all rules produce identical results.
+- **Accepted cosmetic difference:** non-UTF-8 files render `�` where a byte used to vanish, shifting token counts negligibly.
+- **Non-goal:** this design does not fix lossy text. It preserves agreement between what was indexed and what research reads; encoding correctness is a separate problem.
+
 ### `code_symbols` — the structural manifest
 
 ```
@@ -330,6 +351,7 @@ query -> embed query -> HNSW over embeddings_<dims> -> chunks.code returned
 | Source text in a separate **`file_contents`** table, not a column on `files` | DuckDB `UPDATE` rewrites the whole row version, so inlining the blob would rewrite every file's text on metadata-only updates — including `refresh_file_mtimes`, which runs for every unchanged file on every incremental run. Cheap columns (`byte_size`, `line_count`, `encoding`, `blob_state`) stay inline because the differ reads them hot. |
 | Store a **structural manifest** rather than re-deriving extents at query time | Re-derivation is indentation/brace guessing. In a distributed index nobody can cross-check a wrong guess against the parser. Record the fact once instead. |
 | Manifest and imports in one `code_symbols` table | One cascade, one migration, one query. |
+| **Bytes stored, codec recorded, decode with `errors="replace"`** at the prompt boundary | Keeps `chunks.code` and the text research reads in agreement (`encoding` is a recorded fact, not a query-time guess). `ignore` silently deletes bytes as today; `surrogateescape` cannot be sent to an LLM API. Line offsets stay byte-based, so citations are unaffected by the rule. |
 | Single path — **no filesystem fallback ever** | A dual path lets distributed-only bugs hide behind local files, and `content_hash` verification would require this storage anyway. |
 | **Rust indexing only** | The Python indexing flow is deleted before this work begins; Rust is the sole writer, so the artifact write covers every trigger (CLI, watchman, MCP) by construction. |
 | Manifest/bytes produced by the **Python parse callback** for now | Parsing is still tree-sitter-in-Python (`parse_batch_callback`, process pool). The manifest shape is identical when the parser ports to Rust, so that becomes an internal swap with no schema change. |
@@ -357,15 +379,15 @@ query -> embed query -> HNSW over embeddings_<dims> -> chunks.code returned
 |---|---|
 | Where the manifest is computed | The Python parse callback for now — parsing is still tree-sitter-in-Python behind `parse_batch_callback`. Porting to Rust later produces the same manifest shape, so it is an internal swap with no schema change. **The parser layer owns the manifest; storage persists it unchanged.** |
 | Cost of the mandatory re-index | Accepted. The re-embedding hit is one-time and only on a format bump — see [What the format bump costs](#what-the-format-bump-costs). |
+| Decode rule | Bytes stored raw; `encoding` records the codec the parser used; prompts decode with `errors="replace"`; line offsets stay byte-based. See [Decoding rule](#decoding-rule). |
 
 ### Still open
 
 1. **Schema authority inversion** — once Rust is the only writer, `chunkhound/providers/database/duckdb/schema_constants.py` stops being the canonical schema and becomes a stale mirror. Demote it to read-only, or delete it and invert `tests/contracts/test_schema_parity.py`?
 2. **Languages with no manifest** — what is the minimum guarantee when a language's parser yields no extents? Proposed: store bytes, empty manifest, and fall back to whole-file context only (never to guessing). Needs a per-language inventory of which parsers can produce extents and imports.
-3. **Decode rule** — today `read_text(errors="ignore")` silently drops undecodable bytes. Storing raw bytes is lossless, but decoding for token estimation and synthesis must pick one rule: `ignore` (matches today's token counts) or `surrogateescape` (lossless, different counts on non-UTF-8 files). Also needs a definition of what `encoding` means for BOM and UTF-16 files.
-4. **Files with no chunks** — store bytes for every indexed file, or only for files that produced chunks? Storing all is cheap and makes the DB self-sufficient for future features.
-5. **`vector_source='both'`** — it merges historical diff chunks with DB chunks. Git history is out of scope, but the "current" side now comes from the blob, so the two revisions must stay distinctly labelled or synthesis can conflate them.
-6. **Incremental write path** — "covered by construction" is currently asserted, not verified. Confirm the watchman/realtime path writes blob + symbols through the same Rust write function as batch indexing.
-7. **Blob lifecycle transitions** — a file that parsed successfully and later becomes skipped (e.g. grows past the size limit) must drop its stale blob, or research can cite content that is no longer indexed.
-8. **`files` additive-only guarantee** — read paths using `SELECT *` must tolerate the four new columns, including the LanceDB `from files` shim (`lancedb_provider.py:2459`).
-9. **Failure detection, tests, rollout** — the detailed plan for failure modes, contract tests, and rollout is still to be written (section 5 of the design).
+3. **Files with no chunks** — store bytes for every indexed file, or only for files that produced chunks? Storing all is cheap and makes the DB self-sufficient for future features.
+4. **`vector_source='both'`** — it merges historical diff chunks with DB chunks. Git history is out of scope, but the "current" side now comes from the blob, so the two revisions must stay distinctly labelled or synthesis can conflate them.
+5. **Incremental write path** — "covered by construction" is currently asserted, not verified. Confirm the watchman/realtime path writes blob + symbols through the same Rust write function as batch indexing.
+6. **Blob lifecycle transitions** — a file that parsed successfully and later becomes skipped (e.g. grows past the size limit) must drop its stale blob, or research can cite content that is no longer indexed.
+7. **`files` additive-only guarantee** — read paths using `SELECT *` must tolerate the four new columns, including the LanceDB `from files` shim (`lancedb_provider.py:2459`).
+8. **Failure detection, tests, rollout** — the detailed plan for failure modes, contract tests, and rollout is still to be written (section 5 of the design).
