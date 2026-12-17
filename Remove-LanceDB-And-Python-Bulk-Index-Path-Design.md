@@ -295,7 +295,7 @@ Found while verifying the Phase A worklist against the tree (ChunkHound MCP rege
 
 **Resolved contradiction.** The Phase A coupling list originally said the `supports_embedding_sql_queries` seam "goes too," while *Carried gaps* said it stays for Phase D. The tree and the plan agree with *Carried gaps*: the seam is left in place and only its LanceDB prose is swept. The coupling bullet above now points there.
 
-**Plan bookkeeping.** The task-level plan's line references predate the current tree (`database_config.py` env knobs are at 261-266, the read-only guard at `config.py:888-895`, the `DB_READONLY_NON_DUCKDB` member at line 57). **Resolved:** the `UnsupportedDatabaseError` message carries no version number, so it cannot drift from the dynamic hatch-vcs version. The line references remain tracked, not yet decided.
+**Plan bookkeeping — refreshed.** The task-level plan's line references were updated to the current tree: `database_config.py` provider/`lancedb_*` fields at 33-46, the `.lancedb` path branch at 192-196, the env knobs at 261-266, the read-only guard at `config.py:888-896` with the `DB_READONLY_NON_DUCKDB` member at line 57, the registry selection block at `registry/__init__.py:534-558`, and the `--database-provider` sites at `database_config.py:221-224` and `mcp_server/common.py:415-417`. **Resolved:** the `UnsupportedDatabaseError` message carries no version number, so it cannot drift from the dynamic hatch-vcs version.
 
 ## Carried gaps
 
