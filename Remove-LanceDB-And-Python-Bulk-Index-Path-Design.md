@@ -139,9 +139,11 @@ Four direct dependencies exist only for LanceDB — verified by import search ac
 | `lancedb>=0.25.3` | `lancedb_provider.py` |
 | `pylance>=0.31.0` | (nothing imports it directly — pulled in by `lancedb`) |
 | `pyarrow>=23.0.0,<24.0.0` | `lancedb_provider.py` (`import pyarrow as pa`, `pyarrow.compute`), one LanceDB test, the probe script |
-| `pandas>=2.3.0` | `lancedb_provider.py` (`import pandas as pd`, `.to_pandas()`). The `import.*pandas` hits in `mcp_server/tools.py` are example strings in a docstring |
+| `pandas>=2.3.0` | `lancedb_provider.py` (`import pandas as pd`, `.to_pandas()`) — **but it is not LanceDB-only**; DuckDB's Python client also binds embedding vectors through it at runtime (see below) |
 
-All four are removed from `pyproject.toml`, the hand-maintained `requirements.txt` (lines 7 and 31), and `uv.lock`. Decided: drop them outright, do not keep any as an optional extra.
+`lancedb`, `pylance`, and `pyarrow` are removed from `pyproject.toml`, the hand-maintained `requirements.txt`, and `uv.lock`. **`pandas` stays.** Decided: drop the three outright, do not keep any as an optional extra; keep `pandas`.
+
+> **Correction (PR #677 CI).** The import search missed a *runtime* dependency: with `pandas` absent, `insert_embeddings_batch` wedges — a native access violation on Windows, a 30s serial-executor timeout on Linux/macOS — and `tests/test_e2e_chunk_size_constraints.py` fails or hangs. The first cut of Phase A removed `pandas` and broke 5 CI shards; the fix re-adds `pandas` and keeps only `pyarrow`/`pylance`/`lancedb` removed. The e2e file is the regression guard.
 
 **The Windows workaround dies with the pin.** The `pyarrow<24.0.0` pin and its comment exist solely because importing `pyarrow.dataset` through lancedb crashes on Windows CI; the comment cites `win-3.14-CI.txt`, which is not in the repository (already a dangling reference). Nothing in `.github/`, the `Makefile`, or `scripts/` pins or installs these packages, so removing them retires the workaround outright.
 
@@ -247,7 +249,7 @@ Realtime (unchanged until Phase D):
 | Keep `SerialDatabaseProvider` | It is `DuckDBProvider`'s base class; removing LanceDB removes one subclass, not the ABC |
 | Keep `DatabaseConfig.provider` as a validated `str`, not `Literal["duckdb"]` | Pydantic ignores unknown keys, so *deleting* the field would silently accept a stale `"provider": "lancedb"`. A literal would reject it with pydantic's wording; a validator gives the explicit "unsupported database provider" message. Guardrail, not backward compatibility |
 | Keep `--database-provider` registered, drop its `choices` | A stale `--database-provider lancedb` must reach our validator and get the same explanation as a stale config file, instead of dying in argparse as `invalid choice` |
-| Drop `pyarrow`, `pandas`, `pylance` and `lancedb` | Every importer is LanceDB-only; the `pyarrow<24` Windows pin exists only to keep lancedb importable, so it goes too |
+| Drop `pyarrow`, `pylance` and `lancedb`; **keep `pandas`** | `lancedb`/`pylance`/`pyarrow` are LanceDB-only (the `pyarrow<24` Windows pin exists only to keep lancedb importable); `pandas` is a DuckDB runtime dependency for binding embedding vectors |
 | Phase D (realtime) separate | Its blocker is per-file DB ownership, an open design question unrelated to A–C |
 
 ## Risks
@@ -255,13 +257,13 @@ Realtime (unchanged until Phase D):
 - **Hidden LanceDB prose.** 5 of the 11 coupling files reference LanceDB only in comments/docstrings, which is harmless but will read as stale. Mitigation: sweep them in Phase A rather than leaving "for backends without SQL (e.g. LanceDB)" comments behind.
 - **Lease identity (Phase B).** Relaxing the leaf-name check touches the same machinery as compaction swap and crash recovery. Mitigation: `cargo test` + `make rust-check`, and keep the `validate_shape` file-vs-dir check intact.
 - **Realtime regression (Phase C).** `process_file` must keep working after `batch_processor` disappears. Mitigation: it moves onto `parse_file_callback`, whose skip tokens already match `batch_processor`'s; the four tokens (`Unknown file type`, `binary_file`, `large_config_file`, `timeout`) need an explicit contract test, with `timeout` the sharp one — `_parse_one_file` emits `parse timed out after {N}s` while the Python path classifies `"timeout"`.
-- **Dependency removal fallout.** `pyarrow` also appears in CI/Windows notes about DLL conflicts; removing it may let those workarounds go, or may reveal something else depended on it. Mitigation: grep the CI config and requirements before deleting.
+- **Dependency removal fallout.** *Materialized.* Removing `pandas` broke the DuckDB embedding-insert path (5 CI shards on PR #677); it is kept. Removing `pyarrow` is safe (the e2e suite passes with `pandas` alone). Mitigation: run `tests/test_e2e_chunk_size_constraints.py` after any dependency change.
 
 ## Breaking changes
 
 - **Major version, 7.0.0.** The LanceDB removal plus the dependency drop and the retired feature flag make this a breaking release.
 - **LanceDB is gone.** `lancedb_index_type` and `lancedb_optimize_fragment_threshold` are removed. Any non-`duckdb` provider — from config, environment, CLI, or a `--db` path/`.lancedb` directory — raises the single "unsupported database provider" error described above. Existing `.lancedb` directories are orphaned and must be deleted; the CHANGELOG states that plainly, including the re-embedding cost.
-- **`lancedb`, `pylance`, `pyarrow`, `pandas` disappear from the install.** The Windows `pyarrow<24` pin and its `win-3.14-CI.txt` reference go with them.
+- **`lancedb`, `pylance`, `pyarrow` disappear from the install.** The Windows `pyarrow<24` pin and its `win-3.14-CI.txt` reference go with them. `pandas` stays (DuckDB runtime dependency).
 - **`CHUNKHOUND_USE_RUST` stops being honoured** (documented only in `CHANGELOG.md`; no CLI flag, no site docs).
 - Doc updates: `src/AGENTS.md` §"Feature flag & fallback layers" (L96-112) replaces the flag paragraph with "Rust is the only bulk-index path"; `scripts/bench_pipeline.py` loses its `--python-only` / `_BACKENDS` switch.
 
@@ -288,7 +290,7 @@ Found while verifying the Phase A worklist against the tree (ChunkHound MCP rege
 - **`operations/experiments/lancedb_concurrency_probe.py` (420 lines).** Listed in *Files removed outright* but deleted by no task, and A5's import check (only `chunkhound/ scripts/ tests/`) missed it. **Disposition: deleted in Task A1**, which becomes the "test and experiment surface" task.
 - **`operations/` prose.** `operations/README.md` and `operations/database_concurrency.md` describe the probe and LanceDB concurrency, and `operations/experiments/duckdb_concurrency_probe.py` opens by saying it "mirrors the LanceDB concurrency probe." **Disposition: Task A6 rewrites `database_concurrency.md` DuckDB-only** (keeping the DuckDB lock findings that justify the single-owner policy), drops the probe entry from `README.md`, and restates the DuckDB probe's docstring.
 - **`MIGRATION_GUIDE.md`** documents the v2.2.0 config migration, a `(sqlite/lancedb)` provider list, and the removed env/CLI names; it is linked nowhere and obsolete beyond LanceDB. **Disposition: deleted in Task A6.**
-- **`requirements-lock.txt`** is a tracked, release-time artifact generated by `scripts/prepare_release.sh` (`uv pip compile pyproject.toml --all-extras`) and still pins `lancedb`, `pandas`, `pyarrow`, `pylance`; the dependency task originally covered only `pyproject.toml`, `requirements.txt`, and `uv.lock`. **Disposition: Task A5 regenerates it** after the packages leave `pyproject.toml`, since `uv lock` alone does not touch it.
+- **`requirements-lock.txt`** is a tracked, release-time artifact generated by `scripts/prepare_release.sh` (`uv pip compile pyproject.toml --all-extras`) and still pinned `lancedb`, `pandas`, `pyarrow`, `pylance`; the dependency task originally covered only `pyproject.toml`, `requirements.txt`, and `uv.lock`. **Disposition: Task A5 regenerates it** after the packages leave `pyproject.toml`, since `uv lock` alone does not touch it. `pandas` remains in it.
 - **`tests/remote_config/test_pipeline_e2e.py`** sets the remote-config rule `database.provider` to `"lancedb"` in two version-gating tests. **Disposition: Task A1 repoints them** at a neutral dotted path/value (e.g. `database.max_disk_usage_mb`), since rules are generic config paths and nothing should name a removed provider.
 - **`tests/unit/test_database_path_consistency.py`** has a third LanceDB test the plan missed: `test_lancedb_path_transformation_matches_provider` (line 92). **Disposition: deleted in Task A1** with the other two.
 - **`tests/CONFIG_TESTING_STRATEGY.md`** references LanceDB config knobs in two manual recipes. **Disposition: Task A6 updates it** to `duckdb` and drops `lancedb_index_type`.
