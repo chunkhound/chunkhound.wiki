@@ -1,6 +1,6 @@
 # Remove LanceDB and the Python Bulk-Index Path — Design
 
-**Status:** Approved — implementation plan written, not implemented | **Date:** 2026-12-17 | **Supersedes:** [Python Bulk-Index Path Reduction — Design](Python-Bulk-Index-Path-Reduction-Design)
+**Status:** Approved — implementation plan written, not implemented | **Date:** 2026-12-17 | **Supersedes:** Python Bulk-Index Path Reduction — Design (page removed)
 
 Deletes the LanceDB connector outright (no migration, no backward compatibility), then teaches the Rust pipeline to index any DuckDB filename, then deletes the Python bulk-index path entirely. Follow-up to [Unified Rust + PyO3 Indexing Pipeline Design](Unified-Rust-PyO3-Indexing-Pipeline-Design), whose rollout section lists "remove the feature flag — Rust pipeline is the only path" as its final step.
 
