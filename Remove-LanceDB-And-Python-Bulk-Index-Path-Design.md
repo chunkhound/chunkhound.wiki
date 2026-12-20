@@ -169,6 +169,8 @@ This is a small diff with real risk: it touches lease identity, which also cover
 
 ## Phase C — Delete the Python bulk-index path
 
+**Decision (recorded):** `:memory:` databases are rejected in the Rust-only bulk path. The Rust pipeline opens its own DuckDB connection and cannot share an in-memory database. `:memory:` is not user-reachable — `Config.model_post_init` resolves `database.path` (`config.py:632`), so `--db :memory:`, `CHUNKHOUND_DATABASE__PATH=:memory:` and JSON `"path": ":memory:"` all become literal `<cwd>/:memory:` paths (the CLI raises `WinError 123` on Windows). Only tests construct `DuckDBProvider(":memory:")` directly; those migrate to a `tmp_path` file DB.
+
 ### Deleted
 
 | Item | Location | Lines |
@@ -251,6 +253,7 @@ Realtime (unchanged until Phase D):
 | Keep `--database-provider` registered, drop its `choices` | A stale `--database-provider lancedb` must reach our validator and get the same explanation as a stale config file, instead of dying in argparse as `invalid choice` |
 | Drop `pyarrow`, `pylance` and `lancedb`; **keep `pandas`** | `lancedb`/`pylance`/`pyarrow` are LanceDB-only (the `pyarrow<24` Windows pin exists only to keep lancedb importable); `pandas` is a DuckDB runtime dependency for binding embedding vectors |
 | Phase D (realtime) separate | Its blocker is per-file DB ownership, an open design question unrelated to A–C |
+| Reject `:memory:` in the Rust-only bulk path; migrate tests to a file DB | The Rust pipeline opens its own connection and cannot share an in-memory DB. `:memory:` is not user-reachable (`config.py:632` resolves the configured path), so only programmatic test construction reaches it — no user-facing behavior changes |
 
 ## Risks
 
