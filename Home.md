@@ -5,7 +5,7 @@ Welcome to the ChunkHound wiki — design documents, architecture specs, and dev
 ## Design Documents
 
 - [Unified Rust + PyO3 Indexing Pipeline Design (2026-05-13)](Unified-Rust-PyO3-Indexing-Pipeline-Design)
-- [Remove LanceDB and the Python Bulk-Index Path — Design](Remove-LanceDB-And-Python-Bulk-Index-Path-Design) **(Proposed — not implemented)**
+- [Remove LanceDB and the Python Bulk-Index Path — Design](Remove-LanceDB-And-Python-Bulk-Index-Path-Design) **(Phase A & B implemented; Phase C pending)**
 - [MCP Http Transport - Design Document](https://github.com/chunkhound/chunkhound/wiki/MCP-HTTP-Transport-%E2%80%94-Design-Document)
 - [User Analytic- Design Document](https://github.com/chunkhound/chunkhound/wiki/ChunkHound-Per%E2%80%90User-Analytics-%E2%80%94-Design-Overview)
 - [Rust Ignore-Matcher Migration — Design (ALGINF-5737)](Rust-Ignore-Matcher-Migration-Design)

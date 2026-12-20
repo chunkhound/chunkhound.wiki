@@ -1,6 +1,6 @@
 # Remove LanceDB and the Python Bulk-Index Path — Design
 
-**Status:** Approved — implementation plan written, not implemented | **Date:** 2026-12-17 | **Supersedes:** Python Bulk-Index Path Reduction — Design (page removed)
+**Status:** Approved — Phase A and Phase B implemented; Phase C not started | **Date:** 2026-12-17 | **Supersedes:** Python Bulk-Index Path Reduction — Design (page removed)
 
 Deletes the LanceDB connector outright (no migration, no backward compatibility), then teaches the Rust pipeline to index any DuckDB filename, then deletes the Python bulk-index path entirely. Follow-up to [Unified Rust + PyO3 Indexing Pipeline Design](Unified-Rust-PyO3-Indexing-Pipeline-Design), whose rollout section lists "remove the feature flag — Rust pipeline is the only path" as its final step.
 
@@ -70,13 +70,13 @@ The Rust pipeline runs only for DuckDB files named `chunks.db`; everything else 
 
 ## The phases at a glance
 
-| Phase | Change | Deleted | Added | Modified |
-|---|---|---|---|---|
-| **A** | Remove LanceDB | ~5,735 | 0 | ~170 |
-| **B** | Rust accepts any DuckDB filename | ~5 | ~5 | ~35 |
-| **C** | Delete the Python bulk-index path | ~1,329 | ~40 | ~60 |
-| **A+B+C** | | **~7,064** | **~40** | **~265** |
-| **D** | Real-time single-file Rust entry (separate dev) | ~535 | ~1 file | open |
+| Phase | Change | Deleted | Added | Modified | Status |
+|---|---|---|---|---|---|
+| **A** | Remove LanceDB | ~5,735 | 0 | ~170 | ✅ Done |
+| **B** | Rust accepts any DuckDB filename | ~5 | ~5 | ~35 | ✅ Done |
+| **C** | Delete the Python bulk-index path | ~1,329 | ~40 | ~60 | ⬜ Not started |
+| **A+B+C** | | **~7,064** | **~40** | **~265** | |
+| **D** | Real-time single-file Rust entry (separate dev) | ~535 | ~1 file | open | ⬜ Not started |
 
 Order is **A → B → C**. A first is deliberate: it removes the only provider returning `supports_rust_pipeline == False`, so Phase C never has to reason about capability at all — and it shrinks the tree C has to touch.
 
@@ -313,3 +313,5 @@ None outstanding. The release vehicle is settled (7.0.0); both earlier questions
 ## Implementation status
 
 A task-level implementation plan exists as a local artifact under `docs/superpowers/plans/` (that directory is gitignored, so it is not linked here): 12 tasks across three ordered parts — A1-A6, B1, C1-C5 — each ending with a green suite and its own verification gate.
+
+**Implemented:** Part A (A1-A6) on `phase-a-remove-lancedb`, and Part B (B1) on `phase-b-rust-custom-db-filename`. **Not started:** Part C (C1-C5).
