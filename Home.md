@@ -14,6 +14,7 @@ Welcome to the ChunkHound wiki — design documents, architecture specs, and dev
 - [DB-Only Code Research — Design](DB-Only-Code-Research-Design) **(WIP — not ready for implementation)**
 - [Hub Client Epic — overview, split plan and progress (PR #442)](Hub-Client-Epic)
 - [PI config](https://github.com/chunkhound/chunkhound/wiki/Pi-Model-Groups-sync-from-MinIO)
+- [OAuth 2 authentication](https://github.com/chunkhound/chunkhound/wiki/Pluggable-OAuth-2-authentication-for-ChunkHound-%E2%80%90)
 
 ## Quick Links
 
